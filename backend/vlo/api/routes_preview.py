@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -17,6 +16,7 @@ from fastapi.responses import Response, StreamingResponse
 from ..core.enums import JobState
 from ..core.errors import ProbeError
 from ..core.models import ProbeResult
+from ..jobs.manager import encode_input
 from ..preview.commands import (
     build_frame_command,
     build_keyframe_command,
@@ -39,8 +39,7 @@ def _paths(request: Request, job_id: int) -> dict[str, str]:
         raise HTTPException(status_code=404, detail="job not found")
     if job.state is not JobState.AWAITING_CONFIRMATION or not job.out_path_local:
         raise HTTPException(status_code=409, detail="aperçu disponible seulement avant validation")
-    work = Path(job.work_dir) if job.work_dir else Path(job.out_path_local).parent
-    paths = {"src": str(work / Path(job.source_path).name), "out": job.out_path_local}
+    paths = {"src": str(encode_input(job)), "out": job.out_path_local}
     for p in paths.values():
         if not os.path.isfile(p):
             raise HTTPException(status_code=410, detail="fichiers de travail introuvables")

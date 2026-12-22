@@ -23,7 +23,7 @@ _SCORING_KEYS = (
 _KV_KEYS = (
     "tmdb_api_key", "tmdb_enabled", "animation_keywords",
     "max_parallel_encodes", "filename_tag", "rewrite_codec_tags",
-    "scan_workers", "trash_days",
+    "scan_workers", "trash_days", "copy_to_work",
 )
 
 
@@ -59,6 +59,7 @@ async def get_settings_endpoint(request: Request):
             "filename_tag": repo.get("filename_tag", s.filename_tag),
             "rewrite_codec_tags": repo.get("rewrite_codec_tags", s.rewrite_codec_tags),
             "scan_workers": repo.get("scan_workers", s.scan_workers),
+            "copy_to_work": repo.get("copy_to_work", s.copy_to_work),
         },
         "trash_days": repo.get("trash_days", s.trash_days),
         "work_dir": repo.get("work_dir", str(s.work_dir)),

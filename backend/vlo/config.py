@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     # The queue only runs when the user starts it ("Lancer la file"): adding
     # files never starts an encode, and the queue stops by itself once empty.
     queue_manual_start: bool = True
+    # Copy each source into work_dir before encoding (NAS / network library:
+    # ffmpeg then reads a local file). Off for a library on a local disk:
+    # ffmpeg reads the original in place, saving a copy and its disk space.
+    copy_to_work: bool = True
     filename_tag: str = ""  # appended to the output filename stem, e.g. " x265"
     rewrite_codec_tags: bool = False  # replace codec tokens in name/title (x264->x265…)
 

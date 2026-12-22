@@ -516,3 +516,10 @@ def test_series_carry_time_estimates(client):
                c.get("/api/series?codec=X265&profile=Light").json()["series"]}
     assert listing["gamma"]["est_s"] == d["est_s"]
     assert "est_s" not in c.get("/api/series/gamma").json()["seasons"][0]
+
+
+def test_copy_to_work_setting_roundtrip(client):
+    c, _ = client
+    assert c.get("/api/settings").json()["encoding"]["copy_to_work"] is True
+    assert c.put("/api/settings", json={"copy_to_work": False}).status_code == 200
+    assert c.get("/api/settings").json()["encoding"]["copy_to_work"] is False

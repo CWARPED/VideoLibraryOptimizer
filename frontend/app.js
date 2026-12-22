@@ -2747,6 +2747,8 @@ async function renderSettings() {
         <label class="field"><span>Tag ajouté au nom</span><input type="text" id="set-tag" value="${esc(enc.filename_tag || "")}" placeholder="vide = aucun"></label>
       </div>
       <label class="check-line"><input type="checkbox" id="set-rw" ${enc.rewrite_codec_tags ? "checked" : ""}> <span>Renommer le codec dans le nom <span class="muted">(x264 → x265)</span></span></label>
+      <label class="check-line"><input type="checkbox" id="set-copy" ${enc.copy_to_work !== false ? "checked" : ""}> <span>Copier dans le dossier de travail avant l'encodage</span></label>
+      <div class="section-hint" style="margin:-2px 0 8px 30px">Conseillé pour une bibliothèque sur NAS ou réseau. Décoche si elle est sur un disque de ce PC : l'encodage lit directement l'original (pas de copie, moins de place utilisée).</div>
       <div class="section-hint" style="margin:6px 0 12px">L'audio et les sous-titres sont toujours copiés tels quels.</div>
       <button class="btn" id="set-enc-save">Enregistrer</button>
     </div>
@@ -2872,6 +2874,7 @@ async function renderSettings() {
       scan_workers: Number.isFinite(sw) && sw > 0 ? Math.min(sw, 32) : 8,
       filename_tag: document.getElementById("set-tag").value,
       rewrite_codec_tags: document.getElementById("set-rw").checked,
+      copy_to_work: document.getElementById("set-copy").checked,
     }, "Encodage enregistré");
   });
   document.getElementById("set-bands-save").addEventListener("click", () => save({

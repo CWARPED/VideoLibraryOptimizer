@@ -164,6 +164,9 @@ class JobManager:
         except (TypeError, ValueError):
             return 1
 
+    def _copy_enabled(self) -> bool:
+        return bool(self._cfg_repo.get("copy_to_work", self._settings.copy_to_work))
+
     def _naming_settings(self) -> tuple[str, bool]:
         tag = self._cfg_repo.get("filename_tag", self._settings.filename_tag) or ""
         rewrite = self._cfg_repo.get("rewrite_codec_tags", self._settings.rewrite_codec_tags)
@@ -769,7 +772,7 @@ class JobManager:
     def _space_for(self, job: Job) -> bool:
         try:
             ensure_space(
-                self._work_dir(), (job.size_src_bytes or 0) + self._estimated_output(job),
+                self._work_dir(), self._space_needed(job),
                 margin_bytes=self._settings.disk_space_margin_bytes,
             )
             return True
@@ -869,12 +872,20 @@ class JobManager:
 
         self._set_state(job.id, JobState.COPYING_IN, work_dir=str(work))
         ensure_space(
-            work_root, (job.size_src_bytes or 0) + self._estimated_output(job),
+            work_root, self._space_needed(job),
             margin_bytes=self._settings.disk_space_margin_bytes,
         )
         if not source.exists():
             raise EncodeError(f"source file not found: {source}")
         size_before, mtime_before = pipeline.fingerprint(source)
+        if not self._copy_enabled():
+            # Local library: ffmpeg reads the original in place. The fingerprint
+            # taken now is what confirm() checks before swapping.
+            work.mkdir(parents=True, exist_ok=True)
+            self._jobs.update(job.id, size_src_bytes=size_before, src_mtime_ns=mtime_before)
+            logger.info("job %s: no copy (local library), READY", job.id)
+            self._set_state(job.id, JobState.READY)
+            return
         try:
             local_src = await loop.run_in_executor(
                 None, pipeline.copy_into, source, work, cancel_event
@@ -914,9 +925,10 @@ class JobManager:
         self._last_progress[job.id] = -1.0
 
         work = Path(job.work_dir) if job.work_dir else self._work_dir() / f"job_{job.id}"
-        local_src = work / Path(job.source_path).name
+        local_src = encode_input(job)
         if not local_src.exists():
-            raise EncodeError("staged local copy missing")
+            raise EncodeError("staged local copy missing" if local_src.parent == work
+                              else f"source file not found: {local_src}")
         if cancel_event.is_set():
             self._end_cancelled(job)
             return
@@ -1067,8 +1079,7 @@ class JobManager:
         for job in self._jobs.list_in_states([JobState.VALIDATING]):
             if not (job.work_dir and job.out_path_local):
                 continue
-            local_src = Path(job.work_dir) / Path(job.source_path).name
-            if Path(job.out_path_local).is_file() and local_src.is_file():
+            if Path(job.out_path_local).is_file() and encode_input(job).is_file():
                 out.append(job)
         return out
 
@@ -1083,9 +1094,8 @@ class JobManager:
     async def _revalidate_safe(self, job: Job, cancel_event: threading.Event) -> None:
         try:
             loop = asyncio.get_running_loop()
-            local_src = Path(job.work_dir or "") / Path(job.source_path).name
             try:
-                src_probe = await loop.run_in_executor(None, self._probe_path, str(local_src))
+                src_probe = await loop.run_in_executor(None, self._probe_path, str(encode_input(job)))
             except ProbeError as exc:
                 raise EncodeError(f"could not probe local copy: {exc}") from exc
             self._set_state(job.id, JobState.VALIDATING, progress=1.0)  # type: ignore[arg-type]
@@ -1374,9 +1384,24 @@ class JobManager:
             "awaiting": [j.id for j in self._jobs.list(state=JobState.AWAITING_CONFIRMATION)],
         })
 
+    def _space_needed(self, job: Job) -> int:
+        """Bytes needed in work_dir: the copy (if any) plus the output."""
+        copy = (job.size_src_bytes or 0) if self._copy_enabled() else 0
+        return copy + self._estimated_output(job)
+
     def _cleanup_workdir(self, job: Job) -> None:
         if job.work_dir:
             shutil.rmtree(job.work_dir, ignore_errors=True)
+
+
+def encode_input(job: Job) -> Path:
+    """The file ffmpeg reads: the copy staged in the work dir, or the original
+    itself when the library is local (``copy_to_work`` off, no copy made)."""
+    if job.work_dir:
+        staged = Path(job.work_dir) / Path(job.source_path).name
+        if staged.is_file():
+            return staged
+    return Path(job.source_path)
 
 
 def _prune_trash_dirs(trash_file: Path) -> None:

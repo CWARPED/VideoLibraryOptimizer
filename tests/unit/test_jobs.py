@@ -732,3 +732,32 @@ async def test_stopped_job_survives_restart(tmp_path, db):
     assert mgr.retry_all() == 1
     await _wait_state(jobs_repo, jid, JobState.AWAITING_CONFIRMATION)
     await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_local_library_encodes_in_place_without_copy(tmp_path, db, monkeypatch):
+    """copy_to_work off: ffmpeg reads the original, nothing is copied into work/."""
+    from vlo.jobs import pipeline
+
+    def no_copy(*_a, **_k):
+        raise AssertionError("source must not be copied")
+    monkeypatch.setattr(pipeline, "copy_into", no_copy)
+    src = _make_source(tmp_path)
+    runner = ArgCaptureRunner()
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, runner)
+    mgr._cfg_repo.set("copy_to_work", False)
+    mf = _persist_media(scan_repo, src)
+    await mgr.start()
+    job_id = jobs_repo.list(batch_id=mgr.enqueue([mf], Codec.X265, "Light"))[0].id
+    job = await _wait_state(jobs_repo, job_id, JobState.AWAITING_CONFIRMATION)
+    assert runner.args[runner.args.index("-i") + 1] == str(src)
+    assert not (Path(job.work_dir) / src.name).exists()
+    assert job.size_src_bytes == 5000 and job.src_mtime_ns
+    await mgr.confirm(job_id)
+    assert jobs_repo.get(job_id).state is JobState.DONE
+    assert src.stat().st_size == 200
+    await mgr.stop()
+
+
+def test_copy_to_work_is_on_by_default():
+    assert Settings().copy_to_work is True
