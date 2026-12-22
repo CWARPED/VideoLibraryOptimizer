@@ -357,51 +357,66 @@ async function queueCmd(url, msg) {
   catch (e) { toast(e.message, true); }
 }
 function launchQueue() { return queueCmd("/api/jobs/resume-all", "File lancée"); }
-function stopNow(q) {
-  if (!confirm(`Arrêter maintenant ? ${plural(q.live, "encodage en cours est perdu", "encodages en cours sont perdus")} mais ${q.live > 1 ? "restent" : "reste"} dans la file : « Lancer » ${q.live > 1 ? "les reprend" : "le reprend"} depuis le début.`)) return;
-  queueCmd("/api/jobs/stop-now", "File arrêtée, encodages remis en attente");
+// Small choice dialog: resolves with the chosen value, or null if dismissed.
+function askChoice(title, text, choices) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement("dialog");
+    dlg.className = "ask";
+    dlg.innerHTML = `<h3>${esc(title)}</h3>${text ? `<p class="muted">${text}</p>` : ""}
+      <div class="ask-btns">${choices.map((c, i) =>
+        `<button class="btn ${c.cls || "ghost"}" data-i="${i}">${c.label}${c.hint ? `<small>${c.hint}</small>` : ""}</button>`).join("")}
+        <button class="btn ghost" data-i="-1">Annuler</button></div>`;
+    document.body.appendChild(dlg);
+    let val = null;
+    dlg.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-i]");
+      if (b) { const i = +b.dataset.i; val = i < 0 ? null : choices[i].value; dlg.close(); }
+      else if (e.target === dlg) dlg.close();  // tap outside
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(val); });
+    dlg.showModal();
+  });
 }
-function queueMenuItems(q) {
-  const items = [];
-  if (q.mode === "stopped" || q.mode === "finishing") {
-    items.push({ icon: "play", label: `Lancer la file${q.waiting ? ` (${q.waiting})` : ""}`, disabled: !q.waiting && q.mode === "stopped", run: launchQueue });
-  }
-  if (q.mode === "paused") items.push({ icon: "play", label: "Reprendre", run: launchQueue });
-  if (q.mode === "running") {
-    items.push({ icon: "pause", label: "Pause", disabled: !q.enc, run: () => queueCmd("/api/jobs/pause-all", "File en pause") });
-    items.push({ icon: "stop", label: "Arrêter après les encodages en cours", disabled: !q.busy,
-      run: () => queueCmd("/api/jobs/stop-after-current", "Arrêt après les encodages en cours") });
-  }
-  if (q.live) items.push({ icon: "stop", label: "Arrêter maintenant", run: () => stopNow(q) });
-  items.push("-", { icon: "queue", label: "Voir la file", run: () => navigate("queue") });
-  return items;
+async function askStop(q) {
+  const choices = [];
+  if (q.mode !== "finishing" && q.busy) choices.push({ value: "after", label: "Après les encodages en cours",
+    hint: "ils se terminent, rien de nouveau ne démarre" });
+  if (q.live) choices.push({ value: "now", cls: "bad", label: "Maintenant",
+    hint: `${plural(q.live, "encodage perdu", "encodages perdus")}, remis en file` });
+  if (!choices.length) return;
+  const v = await askChoice("Arrêter les traitements ?", "", choices);
+  if (v === "after") queueCmd("/api/jobs/stop-after-current", "Arrêt après les encodages en cours");
+  if (v === "now") queueCmd("/api/jobs/stop-now", "File arrêtée, encodages remis en attente");
 }
-let qctlDirty = false;
+let qctlLast = "";
 function renderQctl() {
   const el = document.getElementById("qctl");
   if (!el) return;
-  if (el.querySelector(".menu")) { qctlDirty = true; return; }  // don't yank an open menu
-  qctlDirty = false;
   const q = queueStatus();
-  if (q.mode === "idle" || (q.mode === "stopped" && !q.waiting)) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  if (q.mode === "idle" || (q.mode === "stopped" && !q.waiting)) { el.classList.add("hidden"); el.innerHTML = ""; qctlLast = ""; return; }
   el.classList.remove("hidden");
+  const pct = q.pct != null ? `<span class="qctl-pct" title="Encodage en cours">${q.pct} %</span>` : "";
+  const stopBtn = `<button class="btn bad sm icon" data-q="stop" title="Arrêter les traitements…" aria-label="Arrêter les traitements">${icon("stop")}</button>`;
   let html;
   if (q.mode === "stopped") {
-    html = `<button class="btn good sm" id="qctl-btn" title="Lancer la file (${plural(q.waiting, "fichier")} en attente)">${icon("play")}<span>Lancer</span><span class="qctl-n">${q.waiting}</span></button>`;
-  } else {
-    const label = q.mode === "running" ? (q.pct != null ? `${q.pct} %` : "En cours")
-      : q.mode === "paused" ? "En pause" : "Arrêt…";
-    const ic = q.mode === "running" ? "play" : q.mode === "paused" ? "pause" : "stop";
-    const tip = q.mode === "running" ? "File en cours" : q.mode === "paused" ? "File en pause" : "La file s'arrête après les encodages en cours";
-    html = `<button class="btn ghost sm qctl-${q.mode}" id="qctl-btn" title="${tip}" aria-label="${tip}">${icon(ic)}<span>${label}</span>${icon("chevron", "qctl-chev")}</button>`;
+    html = `<button class="btn good sm" data-q="launch" title="Lancer la file (${plural(q.waiting, "fichier")} en attente)">${icon("play")}<span>Lancer</span><span class="qctl-n">${q.waiting}</span></button>`;
+  } else if (q.mode === "running") {
+    html = `${pct}<button class="btn ghost sm icon" data-q="pause" ${q.enc ? "" : "disabled"} title="Pause" aria-label="Pause">${icon("pause")}</button>${stopBtn}`;
+  } else if (q.mode === "paused") {
+    html = `<span class="qctl-pct warn-txt">En pause</span><button class="btn good sm icon" data-q="launch" title="Reprendre" aria-label="Reprendre">${icon("play")}</button>${stopBtn}`;
+  } else {  // finishing
+    html = `<span class="qctl-pct muted" title="La file s'arrête après les encodages en cours">${pct ? `${q.pct} % · ` : ""}arrêt…</span>${q.live ? stopBtn : ""}`;
   }
-  el.innerHTML = `<div class="menu-wrap">${html}</div>`;
-  document.getElementById("qctl-btn").addEventListener("click", (e) => {
+  if (html === qctlLast) return;  // live % updates: no flicker, keeps focus
+  qctlLast = html;
+  el.innerHTML = html;
+  el.querySelectorAll("[data-q]").forEach(b => b.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (q.mode === "stopped") return launchQueue();
-    if (document.querySelector("#qctl .menu")) return closeMenus();
-    openMenu(e.currentTarget, queueMenuItems(q));
-  });
+    const a = b.dataset.q;
+    if (a === "launch") launchQueue();
+    else if (a === "pause") queueCmd("/api/jobs/pause-all", "File en pause");
+    else askStop(queueStatus());
+  }));
 }
 // Tab title shows live progress, handy when the app sits in a background tab.
 function refreshTitle() {
@@ -493,7 +508,6 @@ window.addEventListener("hashchange", route);
 // Simple dropdown menus (overflow actions).
 function closeMenus() {
   document.querySelectorAll(".menu").forEach(m => m.remove());
-  if (typeof qctlDirty !== "undefined" && qctlDirty) renderQctl();
 }
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) closeMenus(); });
 function openMenu(anchor, items) {

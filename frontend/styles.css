@@ -677,3 +677,16 @@ body.locked > :not(.login):not(#toast) { visibility: hidden; }
 @media (max-width: 760px) { .season > .shead[data-season] { flex-wrap: nowrap; gap: 8px; padding: 10px 12px; } }
 .season > .shead .s-line .hdr-txt svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 2px; }
 .season > .shead .s-title { flex-shrink: 0; }
+
+.qctl { display: flex; align-items: center; gap: 6px; }
+.qctl .qctl-pct { font-size: 13px; font-weight: 600; color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qctl .qctl-pct.warn-txt { color: var(--warn); }
+.qctl .btn.icon { width: 34px; height: 34px; padding: 0; justify-content: center; }
+dialog.ask { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 18px; width: min(380px, calc(100vw - 32px)); }
+dialog.ask::backdrop { background: rgba(0, 0, 0, .55); }
+dialog.ask h3 { margin: 0 0 12px; font-size: 17px; }
+dialog.ask .ask-btns { display: flex; flex-direction: column; gap: 8px; }
+dialog.ask .ask-btns .btn { flex-direction: column; align-items: flex-start; height: auto; padding: 10px 14px; text-align: left; }
+dialog.ask .ask-btns .btn small { font-weight: 400; opacity: .75; font-size: 12px; }
+dialog.ask .ask-btns .btn[data-i="-1"] { align-items: center; }
