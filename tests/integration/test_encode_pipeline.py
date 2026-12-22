@@ -32,7 +32,7 @@ def _has_encoder(name: str) -> bool:
     if not FFMPEG:
         return False
     out = subprocess.run([FFMPEG, "-hide_banner", "-encoders"],
-                         capture_output=True, text=True).stdout
+                         check=False, capture_output=True, text=True).stdout
     return name in out
 
 

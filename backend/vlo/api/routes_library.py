@@ -9,11 +9,10 @@ launch. Without them, the cached default estimate is returned.
 from __future__ import annotations
 
 import os
+import time
 from collections import defaultdict
 
 from fastapi import APIRouter, HTTPException, Query, Request
-
-import time
 
 from ..core.enums import Codec, MediaKind
 from ..core.models import MediaFile

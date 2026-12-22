@@ -70,15 +70,12 @@ def exclusion_category(reason: str | None) -> str:
         return "other"
     r = reason.lower()
     if (
-        r.startswith("probe failed")
-        or r.startswith("scan error")
-        or r.startswith("unreadable")
-        or r.startswith("unknown bitrate")
+        r.startswith(("probe failed", "scan error", "unreadable", "unknown bitrate"))
     ):
         return "unreadable"
     if r.startswith("dolby vision"):
         return "dolby_vision"
-    if r.startswith("already efficient") or r.startswith("no estimated gain"):
+    if r.startswith(("already efficient", "no estimated gain")):
         return "efficient"
     return "other"
 

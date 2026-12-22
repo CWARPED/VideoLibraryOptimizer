@@ -99,7 +99,7 @@ async def confirm_job(job_id: int, request: Request):
         job = await mgr.confirm(job_id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     # Refresh the cache for the now re-encoded file (re-probe + re-score) so it
     # no longer shows up as a heavy candidate.

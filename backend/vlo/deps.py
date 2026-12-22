@@ -11,10 +11,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .config import Settings, get_settings
-from .logbuffer import setup_logging
 from .core.enums import MediaKind
 from .core.errors import ProbeError
 from .core.models import Classification, ProbeResult, ScoreResult
+from .jobs.manager import JobManager
+from .logbuffer import setup_logging
 from .metadata.keywords import DEFAULT_ANIMATION_KEYWORDS, looks_like_animation
 from .metadata.tmdb import TmdbClient
 from .probe.service import ProbeService
@@ -26,7 +27,6 @@ from .storage.repo_jobs import JobsRepo
 from .storage.repo_meta import CachedGenre, MetadataRepo
 from .storage.repo_scan import ScanRepo
 from .storage.repo_settings import SettingsRepo
-from .jobs.manager import JobManager
 from .ws.broadcaster import Broadcaster
 
 ContentFn = Callable[[str, Classification], tuple[str, bool, str]]
@@ -230,7 +230,7 @@ class AppState:
             # Remember the root so the library map can group files by scan.
             self.scan_repo.record_scan_root(session.root, time.time(), result.total)
             return result
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             session.last_error = str(exc)
             logging.getLogger("vlo.scan").exception("scan %s crashed", session.id)
             raise

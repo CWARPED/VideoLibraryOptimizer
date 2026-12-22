@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
+from typing import ClassVar
 
 SCHEMA_VERSION = 5
 
@@ -189,7 +190,7 @@ class Database:
         return self._conn
 
     # Columns added after v1, applied idempotently to pre-existing databases.
-    _ADDED_COLUMNS: list[tuple[str, str, str]] = [
+    _ADDED_COLUMNS: ClassVar[list[tuple[str, str, str]]] = [
         ("media_file", "content_type", "TEXT DEFAULT 'live_action'"),
         ("media_file", "content_source", "TEXT"),
         ("media_file", "is_anime", "INTEGER DEFAULT 0"),

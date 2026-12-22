@@ -124,7 +124,7 @@ class ScanService:
         if not cancelled():
             try:
                 self._repo.delete_missing(present, root=root)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("delete_missing failed (scan results kept)")
         return progress
 
@@ -145,7 +145,7 @@ class ScanService:
                 outcome = "errors"
                 logger.warning("probe failed for %s: %s", entry.path, exc)
                 self._persist_excluded(entry, f"probe failed: {exc}")
-            except Exception as exc:  # noqa: BLE001 - one bad file must not kill the scan
+            except Exception as exc:
                 outcome = "errors"
                 logger.exception("scan error for %s", entry.path)
                 self._persist_excluded(entry, f"scan error: {type(exc).__name__}: {exc}")

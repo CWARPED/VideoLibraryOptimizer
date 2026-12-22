@@ -15,11 +15,11 @@ from vlo.encode.ffmpeg_cmd import (
 
 
 def make_probe(subs=None, **kw) -> ProbeResult:
-    base = dict(
-        path="in.mkv", size_bytes=1, duration_s=60.0, width=1920, height=1080,
-        fps=24.0, vcodec="h264", pix_fmt="yuv420p", is_hdr=False, is_dolby_vision=False,
-        video_bitrate_bps=10_000_000, overall_bitrate_bps=10_000_000,
-    )
+    base = {
+        "path": "in.mkv", "size_bytes": 1, "duration_s": 60.0, "width": 1920, "height": 1080,
+        "fps": 24.0, "vcodec": "h264", "pix_fmt": "yuv420p", "is_hdr": False, "is_dolby_vision": False,
+        "video_bitrate_bps": 10_000_000, "overall_bitrate_bps": 10_000_000,
+    }
     base.update(kw)
     p = ProbeResult(**base)
     p.subs = subs or []

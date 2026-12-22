@@ -43,7 +43,7 @@ def current_info(ffmpeg_path: str) -> dict | None:
     try:
         out = subprocess.run(
             [ffmpeg_path, "-hide_banner", "-version"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=_TIMEOUT,
         ).stdout
     except (OSError, subprocess.SubprocessError):
@@ -62,7 +62,7 @@ def latest_release() -> dict | None:
         req = urllib.request.Request(RELEASE_API, headers=_UA)
         with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
-    except Exception:
+    except (OSError, ValueError):  # network/HTTP (URLError is an OSError), bad JSON
         return None
     published = data.get("published_at")  # e.g. "2026-06-04T12:34:56Z"
     return {"published_at": published, "tag": data.get("tag_name")}
@@ -136,7 +136,7 @@ def _has_required_encoders(ffmpeg_path: str) -> bool:
     try:
         out = subprocess.run(
             [ffmpeg_path, "-hide_banner", "-encoders"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=_TIMEOUT,
         ).stdout
     except (OSError, subprocess.SubprocessError):

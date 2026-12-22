@@ -20,7 +20,7 @@ class RingLogHandler(logging.Handler):
             message = record.getMessage()
             if record.exc_info:
                 message += "\n" + logging.Formatter().formatException(record.exc_info)
-        except Exception:  # pragma: no cover - never let logging crash the app
+        except Exception:  # noqa: BLE001  # pragma: no cover - logging must never crash the app
             message = str(record.msg)
         self._seq += 1
         self._records.append({
