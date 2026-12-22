@@ -1,0 +1,11 @@
+{
+  "name": "VideoLibraryOptimizer",
+  "short_name": "VLO",
+  "start_url": "./#/queue",
+  "display": "standalone",
+  "background_color": "#0d1016",
+  "theme_color": "#0d1016",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

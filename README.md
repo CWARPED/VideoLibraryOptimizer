@@ -118,6 +118,20 @@ l'environnement : le démarrage lui-même (vérification de ffmpeg, ouverture du
 navigateur, serveur) est le même code Python sur tous les systèmes
 (`vlo.main:run`).
 
+### Depuis un téléphone
+
+L'interface s'adapte au téléphone (navigation en bas d'écran, listes en cartes,
+gestes tactiles sur la carte) et peut s'ajouter à l'écran d'accueil comme une
+application. Par défaut le serveur n'écoute que sur la machine elle-même
+(`127.0.0.1`) ; pour y accéder depuis le téléphone sur le réseau local :
+
+```bash
+VLO_HOST=0.0.0.0 ./start.sh        # puis http://<ip-du-pc>:8077 sur le téléphone
+```
+
+⚠️ L'application n'a pas d'authentification et peut remplacer des fichiers :
+ne l'ouvre que sur un réseau de confiance (jamais redirigée sur Internet).
+
 ## Distribution portable (zéro installation)
 
 Pour un utilisateur sans Python ni ffmpeg : un paquet autonome qui s'extrait
@@ -185,7 +199,8 @@ backend/vlo/
   api/                 Endpoints FastAPI + WebSocket
   ws/                  Broadcaster pub/sub
   storage/             SQLite (cache scan, jobs, profils, réglages, métadonnées)
-frontend/              UI web (vanilla JS) : Scan / Films / Séries / Carte / File / Logs / Réglages
+frontend/              UI web (vanilla JS, sans build) : Scan / Films / Séries / Carte / File / Logs /
+                       Réglages — responsive (téléphone < 760 px), routes #/vue pour le bouton Retour
 ```
 
 ## Développement & tests

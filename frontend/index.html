@@ -2,36 +2,41 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d1016" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>VideoLibraryOptimizer</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="manifest" href="manifest.webmanifest" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="logo">▦</span>
-      <span>VideoLibrary<strong>Optimizer</strong></span>
-    </div>
-    <nav class="tabs">
-      <button class="tab active" data-view="scan">Scan</button>
-      <button class="tab" data-view="movies">Films</button>
-      <button class="tab" data-view="series">Séries</button>
-      <button class="tab" data-view="map">Carte</button>
-      <button class="tab" data-view="queue">File d'attente <span id="queue-badge" class="badge hidden">0</span></button>
-      <button class="tab" data-view="logs">Logs</button>
-      <button class="tab" data-view="settings">Réglages</button>
-    </nav>
-    <div class="gain-total hidden" id="gain-total" title="Espace total économisé par les réencodages validés"></div>
-    <div class="sysmon hidden" id="sysmon"></div>
-    <div class="conn">
-      <span id="ws-dot" class="dot offline"></span>
-      <span id="ws-label">hors ligne</span>
+    <a class="brand" href="#/scan" aria-label="Accueil">
+      <img class="logo" src="icon.svg" alt="" width="28" height="28" />
+      <span class="brand-name">VideoLibrary<strong>Optimizer</strong></span>
+    </a>
+    <nav class="tabs" id="tabs" aria-label="Navigation"></nav>
+    <div class="top-status">
+      <div class="gain-total hidden" id="gain-total" title="Espace total économisé par les réencodages validés"></div>
+      <div class="sysmon hidden" id="sysmon"></div>
+      <div class="conn" id="conn" title="Connexion au serveur">
+        <span id="ws-dot" class="dot offline"></span>
+        <span id="ws-label">hors ligne</span>
+      </div>
     </div>
   </header>
 
   <main id="app"></main>
 
-  <div id="toast" class="toast hidden"></div>
+  <nav class="bottomnav" id="bottomnav" aria-label="Navigation"></nav>
+  <div class="sheet-backdrop hidden" id="sheet-backdrop"></div>
+  <div class="sheet hidden" id="sheet" role="dialog" aria-modal="true"></div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>
 </body>

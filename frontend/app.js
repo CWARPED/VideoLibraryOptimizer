@@ -26,12 +26,25 @@ function fmtBitrate(bps) {
   return (bps / 1e6).toFixed(1) + " Mb/s";
 }
 function fmtDur(s) {
-  if (!s) return "—";
+  if (s == null || s < 0) return "—";
+  if (s < 60) return "< 1 min";
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h > 0 ? `${h}h${String(m).padStart(2, "0")}` : `${m} min`;
 }
 function fmtRes(w, h) { return w && h ? `${w}×${h}` : "—"; }
+// Short resolution label for compact cards (2160p / 1080p / 720p...).
+function resLabel(w, h) {
+  if (!w || !h) return "—";
+  if (h >= 2000 || w >= 3800) return "4K";
+  return `${h}p`;
+}
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+// "Dune Part Two (2024)" from the parsed title, falling back to the filename.
+function movieTitle(m) {
+  if (!m.title) return m.filename || "";
+  return m.year ? `${m.title} (${m.year})` : m.title;
+}
+function plural(n, one, many) { return `${n} ${n > 1 ? (many || one + "s") : one}`; }
 
 let toastTimer;
 function toast(msg, bad) {
@@ -42,7 +55,50 @@ function toast(msg, bad) {
   toastTimer = setTimeout(() => t.classList.add("hidden"), 4000);
 }
 
+// ---------- icons (inline SVG, stroke = currentColor) ----------
+const ICON_PATHS = {
+  scan: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M17 9h4M3 15h4M17 15h4"/>',
+  tv: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="m8 2 4 4 4-4"/>',
+  map: '<rect x="3" y="3" width="8" height="11" rx="1.5"/><rect x="13" y="3" width="8" height="6" rx="1.5"/><rect x="13" y="11" width="8" height="10" rx="1.5"/><rect x="3" y="16" width="8" height="5" rx="1.5"/>',
+  queue: '<path d="M4 6h16M4 12h16M4 18h10"/><path d="m17 16 3 2-3 2z" fill="currentColor"/>',
+  logs: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
+  disk: '<path d="M4 4h12l4 4v12H4z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
+  pause: '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
+  play: '<path d="M7 5v14l12-7z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  back: '<path d="M15 18l-6-6 6-6"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  fold: '<path d="m7 15 5-5 5 5"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/>',
+  broom: '<path d="M14 4 9 14M5 20l4-6 6 3-2 3z"/>',
+};
+function icon(name, cls = "") {
+  return `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`;
+}
+function emptyState(iconName, title, text, cta) {
+  return `<div class="empty">${icon(iconName, "e-icon")}
+    <div class="e-title">${esc(title)}</div>
+    ${text ? `<div>${esc(text)}</div>` : ""}
+    ${cta ? `<a class="btn" href="${cta.href}">${esc(cta.label)}</a>` : ""}</div>`;
+}
+
+// ---------- layout mode ----------
+const phoneMQ = window.matchMedia("(max-width: 760px)");
+const isPhone = () => phoneMQ.matches;
+phoneMQ.addEventListener("change", () => { renderNav(); render(); });
+
 // ---------- state ----------
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem("vlo-" + k); return v == null ? d : JSON.parse(v); } catch (_) { return d; } },
+  set(k, v) { try { localStorage.setItem("vlo-" + k, JSON.stringify(v)); } catch (_) {} },
+};
 const state = {
   view: "scan",
   profiles: [],
@@ -52,11 +108,16 @@ const state = {
   jobs: [],
   queuePaused: false,    // global queue pause (no new jobs start)
   queueCollapsed: new Set(), // series/season group keys folded in the queue
+  openChecks: new Set(), // job ids whose validation details are expanded
   selMovies: new Set(),
   selEpisodes: new Set(), // episode file ids selected in the open series
   movieSort: { key: "score", dir: "desc" },
   seriesSort: { key: "est_gain_bytes", dir: "desc" },
+  movieQuery: "",
   scans: {}, // scan_id -> {scan_id, root, running, done, total, probed, cached, errors, current_path}
+  scanRoots: [],
+  sys: null,
+  encOpen: false,        // phone: encode settings expanded in the selection bar
   // Library map (treemap) view
   mapFiles: [],                                   // flat /api/files payload
   mapScans: [],                                   // persisted scan roots from /api/scans
@@ -66,9 +127,9 @@ const state = {
   mapPanelCollapsed: false,
   mapZoom: { scale: 1, tx: 0, ty: 0 },
   mapLoaded: false,
-  codec: "X265",
-  eight_bit: false,
-  profile: "Light",
+  codec: LS.get("codec", "X265"),
+  eight_bit: LS.get("eight_bit", false),
+  profile: LS.get("profile", "Light"),
 };
 
 // ---------- websocket ----------
@@ -83,6 +144,21 @@ function connectWS() {
 function setConn(on) {
   document.getElementById("ws-dot").className = "dot " + (on ? "online" : "offline");
   document.getElementById("ws-label").textContent = on ? "connecté" : "hors ligne";
+  document.getElementById("conn").title = on ? "Connecté au serveur" : "Serveur injoignable — reconnexion…";
+}
+// Re-render the queue at most ~4x/s: progress messages arrive per job and per
+// second; a full re-render each time makes buttons flicker on slow phones.
+let queueRenderPending = false;
+function renderQueueSoon() {
+  if (queueRenderPending) return;
+  queueRenderPending = true;
+  setTimeout(() => {
+    queueRenderPending = false;
+    if (state.view !== "queue") return;
+    // Don't yank an open action menu from under the user's finger.
+    if (document.querySelector(".menu")) return renderQueueSoon();
+    renderQueue();
+  }, 250);
 }
 function handleWS(m) {
   switch (m.type) {
@@ -90,8 +166,7 @@ function handleWS(m) {
       state.jobs = m.jobs || [];
       if (m.scans) { state.scans = {}; m.scans.forEach((s) => { state.scans[s.scan_id] = s; }); }
       refreshQueueBadge();
-      if (state.view === "queue") render();
-      if (state.view === "scan") render();
+      if (state.view === "queue" || state.view === "scan") render();
       break;
     case "scan_progress": {
       const s = state.scans[m.scan_id] || (state.scans[m.scan_id] = { scan_id: m.scan_id });
@@ -101,7 +176,7 @@ function handleWS(m) {
     }
     case "scan_done":
       if (state.scans[m.scan_id]) state.scans[m.scan_id].running = false;
-      if (state.view === "scan") { renderScanProgress(); loadExcluded(); }
+      if (state.view === "scan") { renderScanProgress(); loadExcluded(); loadScanRoots(); }
       state.mapLoaded = false; // the map refetches on next visit
       if (state.view === "map") renderMap();
       reloadLibrary();
@@ -109,7 +184,8 @@ function handleWS(m) {
       break;
     case "job_progress":
       patchJob(m.job_id, { progress: m.progress, speed: m.speed, eta_s: m.eta_s, state: m.state });
-      if (state.view === "queue") render();
+      refreshTitle();
+      renderQueueSoon();
       break;
     case "job_state":
       patchJob(m.job_id, { state: m.state, error_message: m.error });
@@ -123,7 +199,7 @@ function handleWS(m) {
     case "queue":
       if (typeof m.paused === "boolean") state.queuePaused = m.paused;
       refreshQueueBadge(m);
-      if (state.view === "queue") render();
+      renderQueueSoon();
       break;
     case "system":
       renderSysmon(m);
@@ -155,7 +231,8 @@ function setStats(totalGain, count) {
   if (!el) return;
   if (!count) { el.classList.add("hidden"); return; }
   el.classList.remove("hidden");
-  el.textContent = `${fmtBytes(totalGain)} économisés · ${count} réencodage${count > 1 ? "s" : ""}`;
+  el.innerHTML = `${icon("disk")}<span>${fmtBytes(totalGain)}</span><span class="gt-long">économisés · ${plural(count, "réencodage")}</span>`;
+  el.title = `${fmtBytes(totalGain)} économisés grâce à ${plural(count, "réencodage")} validé${count > 1 ? "s" : ""}`;
 }
 async function loadStats() {
   try {
@@ -163,13 +240,19 @@ async function loadStats() {
     setStats(s.total_gain_bytes, s.total_encodes_done);
   } catch (_) {}
 }
+function sysParts(d) {
+  return {
+    cpu: d && d.cpu_percent != null ? Math.round(d.cpu_percent) : null,
+    mem: d && d.mem_percent != null ? Math.round(d.mem_percent) : null,
+    temp: d && d.temp_c != null ? Math.round(d.temp_c) : null,
+  };
+}
 function renderSysmon(d) {
   const el = document.getElementById("sysmon");
   if (!el || !d) return;
+  state.sys = d;
   el.classList.remove("hidden");
-  const cpu = d.cpu_percent != null ? Math.round(d.cpu_percent) : null;
-  const mem = d.mem_percent != null ? Math.round(d.mem_percent) : null;
-  const temp = d.temp_c != null ? Math.round(d.temp_c) : null;
+  const { cpu, mem, temp } = sysParts(d);
   const hot = cpu != null && cpu >= 85 ? "hot" : "";
   el.innerHTML =
     `<span class="sysmon-item">
@@ -179,32 +262,123 @@ function renderSysmon(d) {
      </span>
      <span class="sysmon-item"><span class="sysmon-k">RAM</span>
        <span class="sysmon-v">${mem != null ? mem + "%" : "—"}</span></span>` +
-    (temp != null
-      ? `<span class="sysmon-item"><span class="sysmon-v">${temp}°C</span></span>`
-      : `<span class="sysmon-item muted" title="Température CPU indisponible — lance LibreHardwareMonitor pour l'activer">🌡 n/a</span>`);
+    (temp != null ? `<span class="sysmon-item"><span class="sysmon-v">${temp}°C</span></span>` : "");
   el.title =
     `CPU ${cpu ?? "—"}%` +
     (mem != null ? ` · RAM ${mem}% (${fmtBytes(d.mem_used_bytes)} / ${fmtBytes(d.mem_total_bytes)})` : "") +
-    (temp != null ? ` · ${temp}°C (${d.temp_source})` : " · température indisponible (LibreHardwareMonitor requis)");
+    (temp != null ? ` · ${temp}°C (${d.temp_source})` : " · température indisponible");
+  const sheetSys = document.getElementById("sheet-sys");
+  if (sheetSys) sheetSys.innerHTML = sysLine();
+}
+function sysLine() {
+  const { cpu, mem, temp } = sysParts(state.sys);
+  return `<span>CPU <strong>${cpu ?? "—"}%</strong></span><span>RAM <strong>${mem ?? "—"}%</strong></span>` +
+    (temp != null ? `<span><strong>${temp}°C</strong></span>` : "");
 }
 async function loadSysmon() {
   try { renderSysmon(await api("/api/system")); } catch (_) {}
 }
-function refreshQueueBadge(q) {
-  const active = state.jobs.filter(j => !["DONE", "REJECTED", "CANCELLED", "FAILED"].includes(j.state)).length;
-  const badge = document.getElementById("queue-badge");
-  badge.textContent = active;
-  badge.classList.toggle("hidden", active === 0);
+function activeJobs() {
+  return state.jobs.filter(j => !["DONE", "REJECTED", "CANCELLED", "FAILED"].includes(j.state)).length;
+}
+function refreshQueueBadge() {
+  const active = activeJobs();
+  document.querySelectorAll(".q-badge").forEach(b => {
+    b.textContent = active;
+    b.classList.toggle("hidden", active === 0);
+  });
+  refreshTitle();
+}
+// Tab title shows live progress, handy when the app sits in a background tab.
+function refreshTitle() {
+  const enc = state.jobs.filter(j => j.state === "ENCODING");
+  const wait = state.jobs.filter(j => j.state === "AWAITING_CONFIRMATION").length;
+  let prefix = "";
+  if (enc.length) prefix = `${Math.round(Math.min(...enc.map(j => (j.progress || 0) * 100)))}% · `;
+  else if (wait) prefix = `${wait} à valider · `;
+  document.title = prefix + "VideoLibraryOptimizer";
 }
 
-// ---------- navigation ----------
-document.querySelectorAll(".tab").forEach(btn => {
-  btn.addEventListener("click", () => {
-    state.view = btn.dataset.view;
-    document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b === btn));
-    render();
-  });
-});
+// ---------- navigation (hash routes: #/view[/param]) ----------
+const NAV = [
+  { view: "scan", label: "Scan", icon: "scan", phone: true },
+  { view: "movies", label: "Films", icon: "film", phone: true },
+  { view: "series", label: "Séries", icon: "tv", phone: true },
+  { view: "map", label: "Carte", icon: "map" },
+  { view: "queue", label: "File d'attente", short: "File", icon: "queue", phone: true, badge: true },
+  { view: "logs", label: "Logs", icon: "logs" },
+  { view: "settings", label: "Réglages", icon: "settings" },
+];
+const VIEWS = new Set(NAV.map(n => n.view));
+function href(view, param) { return `#/${view}${param ? "/" + encodeURIComponent(param) : ""}`; }
+function navigate(view, param) {
+  const h = href(view, param);
+  if (location.hash === h) route(); else location.hash = h;
+}
+function renderNav() {
+  const badge = n => n.badge ? ` <span class="badge q-badge hidden">0</span>` : "";
+  document.getElementById("tabs").innerHTML = NAV.map(n =>
+    `<a class="tab ${state.view === n.view ? "active" : ""}" href="${href(n.view)}" title="${n.label}">${icon(n.icon)}<span class="${n.short ? "t-long" : ""}">${n.label}</span>${n.short ? `<span class="t-short">${n.short}</span>` : ""}${badge(n)}</a>`).join("");
+  const moreActive = !NAV.find(n => n.view === state.view && n.phone);
+  document.getElementById("bottomnav").innerHTML = NAV.filter(n => n.phone).map(n =>
+    `<a class="bnav-item ${state.view === n.view ? "active" : ""}" href="${href(n.view)}">${icon(n.icon)}<span>${n.short || n.label}</span>${badge(n)}</a>`).join("") +
+    `<button class="bnav-item ${moreActive ? "active" : ""}" id="bnav-more" type="button">${icon("more")}<span>Plus</span></button>`;
+  document.getElementById("bnav-more").addEventListener("click", openMoreSheet);
+  refreshQueueBadge();
+}
+function openMoreSheet() {
+  const items = NAV.filter(n => !n.phone).map(n =>
+    `<a class="sheet-item ${state.view === n.view ? "active" : ""}" href="${href(n.view)}">${icon(n.icon)}${n.label}</a>`).join("");
+  openSheet(`<div class="grip"></div>${items}<div class="sheet-sys" id="sheet-sys">${sysLine()}</div>`);
+}
+function openSheet(html) {
+  const sheet = document.getElementById("sheet");
+  sheet.innerHTML = html;
+  sheet.classList.remove("hidden");
+  document.getElementById("sheet-backdrop").classList.remove("hidden");
+  sheet.querySelectorAll("a").forEach(a => a.addEventListener("click", closeSheet));
+}
+function closeSheet() {
+  document.getElementById("sheet").classList.add("hidden");
+  document.getElementById("sheet-backdrop").classList.add("hidden");
+}
+document.getElementById("sheet-backdrop").addEventListener("click", closeSheet);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeSheet(); closeMenus(); } });
+
+async function route() {
+  const [, view, param] = (location.hash || "").split("/");
+  const v = VIEWS.has(view) ? view : (LS.get("view", "scan"));
+  const changed = v !== state.view;
+  state.view = v;
+  LS.set("view", v);
+  closeSheet(); closeMenus();
+  renderNav();
+  if (v === "series") {
+    const slug = param ? decodeURIComponent(param) : null;
+    if (slug && (!state.openSeries || state.openSeries.slug !== slug)) {
+      try { state.openSeries = await api(`/api/series/${encodeURIComponent(slug)}?${cp()}`); state.selEpisodes = new Set(); }
+      catch (e) { toast(e.message, true); state.openSeries = null; }
+    } else if (!slug) state.openSeries = null;
+  }
+  render();
+  if (changed) window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", route);
+
+// Simple dropdown menus (overflow actions).
+function closeMenus() { document.querySelectorAll(".menu").forEach(m => m.remove()); }
+document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) closeMenus(); });
+function openMenu(anchor, items) {
+  closeMenus();
+  const menu = document.createElement("div");
+  menu.className = "menu";
+  menu.innerHTML = items.map((it, i) => it === "-" ? "<hr>" :
+    `<button type="button" data-i="${i}" class="${it.danger ? "danger" : ""}" ${it.disabled ? "disabled" : ""}>${icon(it.icon)}${esc(it.label)}</button>`).join("");
+  anchor.closest(".menu-wrap").appendChild(menu);
+  menu.querySelectorAll("button[data-i]").forEach(b => b.addEventListener("click", (e) => {
+    e.stopPropagation(); closeMenus(); items[+b.dataset.i].run();
+  }));
+}
 
 // ---------- data loads ----------
 function cp() { return `codec=${state.codec}&profile=${encodeURIComponent(state.profile)}`; }
@@ -215,9 +389,13 @@ async function loadMovies() {
 async function loadSeries() {
   state.series = (await api(`/api/series?${cp()}`)).series;
 }
+async function loadScanRoots() {
+  try { state.scanRoots = (await api("/api/scans")).scans || []; } catch (_) { state.scanRoots = []; }
+  if (state.view === "scan") renderRecent();
+}
 async function clearCache(kind) {
   const label = kind === "movies" ? "films" : "séries";
-  if (!confirm(`Vider le cache ${label} ?\nLes données analysées seront supprimées. Les fichiers sur le disque ne sont PAS touchés ; un nouveau scan les régénère.`)) return;
+  if (!confirm(`Vider le cache ${label} ?\nLes fichiers sur le disque ne sont pas touchés ; un nouveau scan régénère le cache.`)) return;
   try {
     const r = await api(`/api/${kind}`, { method: "DELETE" });
     toast(`Cache ${label} vidé (${r.removed} entrée(s))`);
@@ -232,12 +410,13 @@ async function refreshSeriesDetail() {
 async function reloadLibrary() {
   try {
     await Promise.all([loadMovies(), loadSeries()]);
-    if (["movies", "series"].includes(state.view)) render();
+    if (state.view === "movies" || (state.view === "series" && !state.openSeries)) render();
   } catch (e) { toast(e.message, true); }
 }
 
 // Re-fetch the current view's gains/order when codec or profile changes.
 async function onEncodeParamsChanged() {
+  LS.set("codec", state.codec); LS.set("eight_bit", state.eight_bit); LS.set("profile", state.profile);
   try {
     if (state.view === "movies") { await loadMovies(); renderMovies(); }
     else if (state.view === "series") {
@@ -266,12 +445,15 @@ function profileTier(i, n) {
   if (i === n - 1) return "compression max";
   return "intermédiaire";
 }
+function codecLabel() {
+  return `${state.codec === "SVTAV1" ? "AV1" : "HEVC"} ${state.eight_bit ? "8-bit" : "10-bit"}`;
+}
 function encodeControls() {
   const n = state.profiles.length;
   const opts = state.profiles.map((p, i) =>
     `<option value="${esc(p.name)}" ${p.name === state.profile ? "selected" : ""}>${esc(p.name)} — ${profileTier(i, n)}</option>`).join("");
   return `
-    <label class="field" style="margin:0">
+    <label class="field">
       <span>Codec</span>
       <select id="sel-codec">
         <option value="X265" ${state.codec === "X265" && !state.eight_bit ? "selected" : ""}>HEVC x265 10-bit</option>
@@ -280,51 +462,101 @@ function encodeControls() {
         <option value="SVTAV1-8" ${state.codec === "SVTAV1" && state.eight_bit ? "selected" : ""}>AV1 (SVT) 8-bit</option>
       </select>
     </label>
-    <label class="field" style="margin:0">
+    <label class="field">
       <span>Profil</span>
       <select id="sel-profile">${opts}</select>
     </label>`;
 }
-function bindEncodeControls() {
+// Sticky action bar shared by Films and Séries: encode settings + summary + CTA.
+// On a phone the two selects fold behind a one-line summary button.
+function selectionBar(sumHtml, btnId, n) {
+  return `<div class="selbar ${state.encOpen ? "open" : ""}" id="selbar">
+    <div class="enc-fields order-0" style="display:contents">${encodeControls()}</div>
+    <button type="button" class="enc-toggle order-1" id="enc-toggle">${icon("sliders")}<span>${codecLabel()}<br><span class="muted">${esc(state.profile)}</span></span></button>
+    <div class="spacer"></div>
+    <div class="sel-sum order-2" id="sel-sum">${sumHtml}</div>
+    <button class="btn go order-3" id="${btnId}" ${n === 0 ? "disabled" : ""}>Encoder${n ? ` (${n})` : ""}</button>
+  </div>`;
+}
+function bindSelectionBar() {
+  const bar = document.getElementById("selbar");
+  if (!bar) return;
+  const fields = bar.querySelector(".enc-fields");
+  // Desktop: selects inline (display:contents). Phone: a real grid row toggled open.
+  if (isPhone()) fields.removeAttribute("style");
+  document.getElementById("enc-toggle").addEventListener("click", () => {
+    state.encOpen = !state.encOpen;
+    bar.classList.toggle("open", state.encOpen);
+  });
   const c = document.getElementById("sel-codec");
   const p = document.getElementById("sel-profile");
-  if (c) c.addEventListener("change", () => {
+  c.addEventListener("change", () => {
     state.codec = c.value.startsWith("X265") ? "X265" : "SVTAV1";
     state.eight_bit = c.value.endsWith("-8");
     onEncodeParamsChanged();
   });
-  if (p) p.addEventListener("change", () => { state.profile = p.value; onEncodeParamsChanged(); });
+  p.addEventListener("change", () => { state.profile = p.value; onEncodeParamsChanged(); });
+}
+function selSummary(n, gain, unit) {
+  if (!n) return `<span class="muted">Coche des ${unit}s</span>`;
+  return `<strong>${plural(n, unit)}</strong><span class="g">−${fmtBytes(gain)}</span> estimés`;
+}
+async function encodeIds(ids, label) {
+  const r = await api("/api/jobs/batch", {
+    method: "POST",
+    body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit, file_ids: ids }),
+  });
+  toast(`${plural(r.count, label)} ajouté${r.count > 1 ? "s" : ""} à la file`);
+  fetchJobs();
+  return r;
 }
 
 // ---------- SCAN ----------
 function renderScan() {
   app.innerHTML = `
-    <h2>Scanner la bibliothèque</h2>
+    <div class="page-head"><h2>Scanner la bibliothèque</h2></div>
     <div class="panel">
-      <label class="field">
-        <span>Chemin racine (sous-dossiers inclus — NAS supporté : partage Windows ou dossier monté sous Linux)</span>
-        <input type="text" id="scan-path" placeholder="D:\\Films  ·  \\\\nas\\media  ·  /mnt/nas/films" />
-      </label>
-      <div class="row">
-        <label class="muted"><input type="checkbox" id="scan-force" /> Forcer la ré-analyse (ignorer le cache)</label>
-        <div class="spacer"></div>
-        <button class="btn" id="scan-btn">Lancer le scan</button>
+      <label class="field" style="margin-bottom:8px"><span>Dossier à analyser (sous-dossiers inclus)</span></label>
+      <div class="scan-form">
+        <input type="text" id="scan-path" placeholder="/mnt/nas/films  ·  D:\\Films  ·  \\\\nas\\media" autocomplete="off" spellcheck="false" />
+        <button class="btn" id="scan-btn">${icon("scan")}Analyser</button>
       </div>
-      <div class="muted" style="margin-top:8px">Plusieurs scans peuvent tourner en parallèle (un par dossier). Le nettoyage du cache ne touche que le dossier scanné.</div>
+      <div class="recent" id="recent"></div>
+      <label class="check-line" style="margin-top:6px"><input type="checkbox" id="scan-force" /> <span>Tout ré-analyser <span class="muted">(ignorer le cache)</span></span></label>
     </div>
     <div id="scan-prog"></div>
-    <div class="panel" id="excluded-panel"></div>`;
-  document.getElementById("scan-btn").addEventListener("click", startScan);
+    <div id="excluded-panel"></div>`;
+  document.getElementById("scan-btn").addEventListener("click", () => startScan());
+  document.getElementById("scan-path").addEventListener("keydown", (e) => { if (e.key === "Enter") startScan(); });
   const saved = localStorage.getItem("vlo-path");
   if (saved) document.getElementById("scan-path").value = saved;
+  renderRecent();
   renderScanProgress();
   loadExcluded();
 }
-async function startScan() {
-  const path = document.getElementById("scan-path").value.trim();
-  if (!path) return toast("Indique un chemin", true);
+// Previously scanned roots: one tap re-scans them (the common case on a phone).
+function renderRecent() {
+  const el = document.getElementById("recent");
+  if (!el) return;
+  const roots = (state.scanRoots || []).slice(0, 8);
+  if (!roots.length) { el.innerHTML = ""; return; }
+  el.innerHTML = `<span class="muted small" style="align-self:center">Récents :</span>` + roots.map(r =>
+    `<button type="button" data-root="${esc(r.display_path)}" title="Ré-analyser ${esc(r.display_path)}">${icon("refresh", "small")} ${esc(shortPath(r.display_path))}</button>`).join("");
+  el.querySelectorAll("[data-root]").forEach(b => b.addEventListener("click", () => {
+    document.getElementById("scan-path").value = b.dataset.root;
+    startScan(b.dataset.root);
+  }));
+}
+function shortPath(p) {
+  const parts = String(p).split(/[\\/]+/).filter(Boolean);
+  return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : p;
+}
+async function startScan(pathArg) {
+  const input = document.getElementById("scan-path");
+  const path = (pathArg || (input ? input.value : "")).trim();
+  if (!path) return toast("Indique un dossier", true);
   localStorage.setItem("vlo-path", path);
-  const force = document.getElementById("scan-force").checked;
+  const force = document.getElementById("scan-force")?.checked || false;
   try {
     const r = await api("/api/scan", { method: "POST", body: JSON.stringify({ root_path: path, force }) });
     state.scans[r.scan_id] = {
@@ -332,7 +564,7 @@ async function startScan() {
       done: 0, total: 0, probed: 0, cached: 0, errors: 0, current_path: "",
     };
     renderScanProgress();
-    toast("Scan démarré");
+    toast("Analyse démarrée");
   } catch (e) { toast(e.message, true); }
 }
 async function cancelScan(id) {
@@ -343,27 +575,26 @@ function renderScanProgress() {
   const el = document.getElementById("scan-prog");
   if (!el) return;
   // Running scans first, then the most recent finished ones.
-  const sessions = Object.values(state.scans)
-    .sort((a, b) => (b.running - a.running));
+  const sessions = Object.values(state.scans).sort((a, b) => (b.running - a.running));
   if (sessions.length === 0) { el.innerHTML = ""; return; }
   el.innerHTML = sessions.map((s) => {
     const pct = s.total ? Math.round(s.done / s.total * 100) : 0;
     return `
-    <div class="panel" style="margin-bottom:12px">
-      <div class="row" style="justify-content:space-between">
-        <strong>${s.running ? "Analyse en cours…" : "Scan terminé"} <span class="muted" style="font-weight:normal">${esc(s.root || "")}</span></strong>
-        <span class="row" style="gap:10px">
-          <span class="muted">${s.done}/${s.total}</span>
-          ${s.running ? `<button class="btn ghost sm" data-cancel-scan="${s.scan_id}">Annuler</button>` : ""}
-        </span>
+    <div class="panel scan-card">
+      <div class="sc-head">
+        <span class="chip ${s.running ? "hdr" : "good"}">${s.running ? "Analyse…" : "Terminé"}</span>
+        <strong style="font-variant-numeric:tabular-nums">${s.done || 0}/${s.total || 0}</strong>
+        <span class="spacer"></span>
+        ${s.running ? `<button class="btn ghost sm" data-cancel-scan="${s.scan_id}">Annuler</button>` : ""}
       </div>
-      <div class="bigprogress" style="margin:12px 0"><span style="width:${pct}%"></span><em>${pct}%</em></div>
-      <div class="row" style="gap:18px">
+      <div class="sc-root">${esc(s.root || "")}</div>
+      <div class="bigprogress" style="margin-top:10px"><span style="width:${pct}%"></span></div>
+      <div class="sc-stats">
         <span class="chip good">${s.probed || 0} analysés</span>
         <span class="chip">${s.cached || 0} en cache</span>
-        ${s.errors ? `<span class="chip warn" title="Fichiers que ffprobe n'a pas pu lire (corrompus, tronqués…)">${s.errors} illisibles</span>` : ""}
+        ${s.errors ? `<span class="chip warn" title="Fichiers que ffprobe n'a pas pu lire">${s.errors} illisibles</span>` : ""}
       </div>
-      ${s.running ? `<div class="muted" style="margin-top:10px;word-break:break-all">${esc(s.current_path || "")}</div>` : ""}
+      ${s.running && s.current_path ? `<div class="sc-cur">${esc(s.current_path)}</div>` : ""}
     </div>`;
   }).join("");
   el.querySelectorAll("[data-cancel-scan]").forEach((b) =>
@@ -371,14 +602,10 @@ function renderScanProgress() {
 }
 
 const EXCL_GROUPS = [
-  { key: "reencoded", label: "Déjà réencodés par l'application", cls: "good",
-    hint: "Traités par l'app : ne sont plus proposés au réencodage." },
-  { key: "unreadable", label: "Illisibles / corrompus", cls: "bad",
-    hint: "ffprobe n'a pas pu lire ces fichiers (conteneur corrompu/tronqué). À re-télécharger ou réparer." },
-  { key: "dolby_vision", label: "Dolby Vision (exclus par défaut)", cls: "hdr",
-    hint: "Exclus car un réencode CPU casse souvent la métadonnée Dolby Vision. Activable dans Réglages." },
-  { key: "efficient", label: "Déjà efficaces / gain nul", cls: "",
-    hint: "Déjà bien compressés : pas de gain à attendre d'un réencode." },
+  { key: "reencoded", label: "Déjà réencodés", cls: "good", hint: "Traités par l'application." },
+  { key: "unreadable", label: "Illisibles", cls: "bad", hint: "Fichier corrompu ou tronqué : à remplacer." },
+  { key: "dolby_vision", label: "Dolby Vision", cls: "hdr", hint: "Exclus par défaut (réglable)." },
+  { key: "efficient", label: "Déjà efficaces", cls: "", hint: "Rien à gagner." },
   { key: "other", label: "Autres", cls: "" },
 ];
 
@@ -388,27 +615,27 @@ async function loadExcluded() {
   let items;
   try { items = (await api("/api/excluded")).excluded; }
   catch (e) { el.innerHTML = ""; return; }
-  if (!items.length) { el.innerHTML = `<div class="muted">Aucun fichier ignoré.</div>`; return; }
+  if (!items.length) { el.innerHTML = ""; return; }
 
   const groups = EXCL_GROUPS
     .map(g => ({ ...g, files: items.filter(i => i.category === g.key) }))
     .filter(g => g.files.length);
 
-  el.innerHTML = `<h3 style="margin:0 0 12px">Fichiers ignorés <span class="muted">(${items.length})</span></h3>` +
+  el.innerHTML = `<h3 style="margin:22px 0 10px">Fichiers ignorés <span class="muted">(${items.length})</span></h3>` +
     groups.map(g => `
       <div class="season">
         <div class="shead" data-excl="${g.key}">
           <span class="chip ${g.cls}">${g.files.length}</span>
-          <strong>${g.label}</strong>
-          ${g.hint ? `<span class="muted">${esc(g.hint)}</span>` : ""}
-          <span class="spacer"></span><span class="muted">▾</span>
+          <span class="s-title">${g.label}</span>
+          ${g.hint ? `<span class="muted small">${esc(g.hint)}</span>` : ""}
+          <span class="spacer"></span><span class="muted">${icon("chevron")}</span>
         </div>
         <div class="body hidden" id="excl-${g.key}">
           ${g.files.map(f => `
             <div class="excl-row">
               <div class="name">${esc(f.filename)}</div>
-              <div class="muted" style="word-break:break-all">${esc(f.path)}</div>
-              <div class="chip ${g.cls}" style="margin-top:4px">${esc(f.reason || "")}</div>
+              <div class="path">${esc(f.path)}</div>
+              ${f.reason ? `<div class="chip ${g.cls}" style="margin-top:6px">${esc(f.reason)}</div>` : ""}
             </div>`).join("")}
         </div>
       </div>`).join("");
@@ -423,15 +650,15 @@ function typeBadge(item) {
   const t = item.content_type === "animation"
     ? (item.is_anime ? { c: "hdr", l: "Anime" } : { c: "warn", l: "Animation" })
     : { c: "", l: "Film" };
-  return `<button class="chip ${t.c} type-badge" data-type="${item.id}"
-    title="Type: ${t.l} — cliquer pour corriger">${t.l}</button>`;
+  return `<button type="button" class="chip ${t.c} type-badge" data-type="${item.id}"
+    title="Type : ${t.l} — toucher pour corriger">${t.l}</button>`;
 }
 // Read-only type chip (e.g. for the series list, where there's no single file id).
 function typeChip(content_type, is_anime, liveLabel = "Film") {
   const t = content_type === "animation"
     ? (is_anime ? { c: "hdr", l: "Anime" } : { c: "warn", l: "Animation" })
     : { c: "", l: liveLabel };
-  return `<span class="chip ${t.c}" title="Type: ${t.l}">${t.l}</span>`;
+  return `<span class="chip ${t.c}" title="Type : ${t.l}">${t.l}</span>`;
 }
 async function cycleContentType(id) {
   const item = state.movies.find(m => m.id === id)
@@ -454,7 +681,7 @@ function bindTypeBadges() {
 function gainBar(bytes, maxBytes) {
   const pct = maxBytes > 0 ? Math.round((bytes || 0) / maxBytes * 100) : 0;
   return `<div class="gain-cell"><div class="gain-bar"><span style="width:${pct}%"></span></div>
-    <span class="gain-val">${fmtBytes(bytes)}</span></div>`;
+    <span class="gain-val">−${fmtBytes(bytes)}</span></div>`;
 }
 
 // ---------- sortable tables (client-side) ----------
@@ -470,92 +697,148 @@ function applySort(st, key, rerender) {
   else { st.key = key; st.dir = "desc"; }
   rerender();
 }
+// Phone: a select replaces the sortable headers.
+function sortSelect(id, st, options) {
+  return `<select class="sort-select" id="${id}" aria-label="Trier">
+    ${options.map(([k, l]) => `<option value="${k}" ${st.key === k ? "selected" : ""}>Trier : ${l}</option>`).join("")}
+  </select>`;
+}
+// Selection by tapping anywhere on a row/card (not only the tiny checkbox).
+function bindRowToggle(selector, attr, onToggle) {
+  app.querySelectorAll(selector).forEach(row => row.addEventListener("click", (e) => {
+    if (e.target.closest("button, a, select")) return;
+    const cb = row.querySelector(`input[${attr}]`);
+    if (!cb) return;
+    if (e.target !== cb) cb.checked = !cb.checked;
+    onToggle(+cb.getAttribute(attr), cb.checked, row);
+  }));
+}
 
 // ---------- MOVIES ----------
-function renderMovies() {
+const MOVIE_SORTS = [["score", "priorité"], ["est_gain_bytes", "gain"], ["overhead_ratio", "surdébit"], ["size_bytes", "taille"]];
+function filteredMovies() {
+  const q = state.movieQuery.trim().toLowerCase();
   const ms = sortRows(state.movies, state.movieSort.key, state.movieSort.dir);
+  return q ? ms.filter(m => `${m.title || ""} ${m.filename || ""}`.toLowerCase().includes(q)) : ms;
+}
+function renderMovies() {
+  const all = state.movies;
+  if (all.length === 0) {
+    app.innerHTML = `<div class="page-head"><h2>Films</h2></div>` +
+      emptyState("film", "Aucun film à traiter", "Lance un scan pour repérer les fichiers trop lourds.", { href: href("scan"), label: "Scanner" });
+    return;
+  }
+  const ms = filteredMovies();
   const maxGain = ms.reduce((a, m) => Math.max(a, m.est_gain_bytes || 0), 0);
+  const allSel = ms.length > 0 && ms.every(m => state.selMovies.has(m.id));
   const ar = (k) => sortArrow(state.movieSort, k);
-  const rows = ms.map(m => {
-    const sel = state.selMovies.has(m.id);
-    return `<tr>
-      <td><input type="checkbox" data-mid="${m.id}" ${sel ? "checked" : ""}></td>
-      <td class="cell-file">${esc(m.filename)} ${m.is_hdr ? '<span class="chip hdr">HDR</span>' : ""}</td>
-      <td>${typeBadge(m)}</td>
-      <td>${codecBadge(m.vcodec)}</td>
-      <td>${fmtRes(m.width, m.height)}</td>
-      <td class="num col-sec">${fmtDur(m.duration_s)}</td>
-      <td class="num">${fmtBytes(m.size_bytes)}</td>
-      <td class="num col-sec">${fmtBitrate(m.video_bitrate_bps)}</td>
-      <td class="num">${m.overhead_ratio ? m.overhead_ratio.toFixed(1) + "×" : "—"}</td>
-      <td>${gainBar(m.est_gain_bytes, maxGain)}</td>
-      <td class="col-sec"><div class="score-bar"><span style="width:${Math.min(100, m.score || 0)}%"></span></div></td>
-    </tr>`;
-  }).join("");
+  const hdr = (m) => m.is_hdr ? '<span class="chip hdr">HDR</span>' : "";
 
-  app.innerHTML = `
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <h2 style="margin:0">Films à traiter en priorité <span class="muted">(${ms.length})</span></h2>
-      <button class="btn ghost sm" id="m-clear" title="Supprimer les données analysées des films (le disque n'est pas touché)">🗑 Vider le cache films</button>
-    </div>
-    ${ms.length === 0 ? `<div class="empty">Aucun film candidat. Lance un scan.</div>` : `
-    <div class="panel" style="padding:0">
-      <div class="table-wrap"><table>
+  let list;
+  if (isPhone()) {
+    list = `<div class="cards">${ms.map(m => {
+      const sel = state.selMovies.has(m.id);
+      return `<div class="mcard ${sel ? "sel" : ""}" data-row>
+        <input type="checkbox" data-mid="${m.id}" ${sel ? "checked" : ""} aria-label="Sélectionner">
+        <div>
+          <div class="mc-title">${esc(movieTitle(m))}</div>
+          <div class="mc-sub">${esc(m.filename)}</div>
+          <div class="mc-chips">${typeBadge(m)}${codecBadge(m.vcodec)}<span class="chip">${resLabel(m.width, m.height)}</span>${hdr(m)}
+            ${m.overhead_ratio ? `<span class="chip warn" title="Débit actuel / débit cible">${m.overhead_ratio.toFixed(1)}×</span>` : ""}</div>
+        </div>
+        <div class="mc-foot"><span class="mc-size">${fmtBytes(m.size_bytes)}</span>${gainBar(m.est_gain_bytes, maxGain)}</div>
+      </div>`;
+    }).join("")}</div>`;
+  } else {
+    const rows = ms.map(m => {
+      const sel = state.selMovies.has(m.id);
+      return `<tr class="${sel ? "sel" : ""}" data-row>
+        <td><input type="checkbox" data-mid="${m.id}" ${sel ? "checked" : ""} aria-label="Sélectionner"></td>
+        <td class="cell-file" title="${esc(m.filename)}"><strong>${esc(movieTitle(m))}</strong> ${hdr(m)}<span class="sub">${esc(m.filename)}</span></td>
+        <td>${typeBadge(m)}</td>
+        <td>${codecBadge(m.vcodec)}</td>
+        <td>${fmtRes(m.width, m.height)}</td>
+        <td class="num col-sec">${fmtDur(m.duration_s)}</td>
+        <td class="num">${fmtBytes(m.size_bytes)}</td>
+        <td class="num col-sec">${fmtBitrate(m.video_bitrate_bps)}</td>
+        <td class="num">${m.overhead_ratio ? m.overhead_ratio.toFixed(1) + "×" : "—"}</td>
+        <td>${gainBar(m.est_gain_bytes, maxGain)}</td>
+        <td class="col-sec"><div class="score-bar" title="Score ${Math.round(m.score || 0)}"><span style="width:${Math.min(100, m.score || 0)}%"></span></div></td>
+      </tr>`;
+    }).join("");
+    list = `<div class="panel flush"><div class="table-wrap"><table>
         <thead><tr>
-          <th><input type="checkbox" id="m-all"></th>
-          <th>Fichier</th><th>Type</th><th>Codec</th><th>Résolution</th><th class="num col-sec">Durée</th>
-          <th class="num">Taille</th><th class="num col-sec">Débit</th>
-          <th class="num sortable" data-msort="overhead_ratio">Surdébit${ar("overhead_ratio")}</th>
+          <th style="width:40px"><input type="checkbox" id="m-all" ${allSel ? "checked" : ""} aria-label="Tout sélectionner"></th>
+          <th>Film</th><th>Type</th><th>Codec</th><th>Résolution</th><th class="num col-sec">Durée</th>
+          <th class="num sortable" data-msort="size_bytes">Taille${ar("size_bytes")}</th><th class="num col-sec">Débit</th>
+          <th class="num sortable" data-msort="overhead_ratio" title="Débit actuel / débit cible">Surdébit${ar("overhead_ratio")}</th>
           <th class="sortable" data-msort="est_gain_bytes">Gain estimé${ar("est_gain_bytes")}</th>
           <th class="col-sec sortable" data-msort="score">Score${ar("score")}</th>
         </tr></thead>
         <tbody>${rows}</tbody>
-      </table></div>
-    </div>
-    <div class="selbar">
-      ${encodeControls()}
-      <div class="spacer"></div>
-      <div id="m-sum" class="muted"></div>
-      <button class="btn" id="m-encode">Encoder la sélection</button>
-    </div>`}`;
+      </table></div></div>`;
+  }
 
-  const mClear = document.getElementById("m-clear");
-  if (mClear) mClear.addEventListener("click", () => clearCache("movies"));
-  if (ms.length === 0) return;
-  bindEncodeControls();
+  app.innerHTML = `
+    <div class="page-head">
+      <h2>Films <span class="count">${all.length}</span></h2>
+      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="m-more" title="Plus d'actions" aria-label="Plus d'actions">${icon("more")}</button></div></div>
+    </div>
+    <div class="toolbar">
+      <div class="search">${icon("scan")}<input type="search" id="m-q" placeholder="Rechercher un film" value="${esc(state.movieQuery)}" autocomplete="off"></div>
+      ${sortSelect("m-sort", state.movieSort, MOVIE_SORTS)}
+      ${isPhone() ? `<button class="btn ghost sel-all" id="m-all-btn">${allSel ? "Aucun" : "Tout"}</button>` : ""}
+    </div>
+    ${ms.length ? list : emptyState("scan", "Aucun résultat", `Aucun film ne contient « ${state.movieQuery} ».`)}
+    ${selectionBar("", "m-encode", 0)}`;
+
+  document.getElementById("m-more").addEventListener("click", (e) => openMenu(e.currentTarget, [
+    { icon: "trash", label: "Vider le cache films", danger: true, run: () => clearCache("movies") },
+  ]));
+  const q = document.getElementById("m-q");
+  q.addEventListener("input", () => {
+    state.movieQuery = q.value;
+    const pos = q.selectionStart;
+    renderMovies();
+    const nq = document.getElementById("m-q"); nq.focus(); nq.setSelectionRange(pos, pos);
+  });
+  document.getElementById("m-sort").addEventListener("change", (e) => {
+    state.movieSort = { key: e.target.value, dir: "desc" }; renderMovies();
+  });
+  const toggleAll = (on) => {
+    if (on) ms.forEach(m => state.selMovies.add(m.id)); else ms.forEach(m => state.selMovies.delete(m.id));
+    renderMovies();
+  };
+  const mAll = document.getElementById("m-all");
+  if (mAll) mAll.addEventListener("change", e => toggleAll(e.target.checked));
+  const mAllBtn = document.getElementById("m-all-btn");
+  if (mAllBtn) mAllBtn.addEventListener("click", () => toggleAll(!allSel));
+  bindSelectionBar();
   bindTypeBadges();
   app.querySelectorAll("[data-msort]").forEach(h => h.addEventListener("click",
     () => applySort(state.movieSort, h.dataset.msort, renderMovies)));
-  document.getElementById("m-all").addEventListener("change", e => {
-    state.selMovies = e.target.checked ? new Set(ms.map(m => m.id)) : new Set();
-    renderMovies();
-  });
-  app.querySelectorAll("input[data-mid]").forEach(cb => cb.addEventListener("change", () => {
-    const id = +cb.dataset.mid;
-    cb.checked ? state.selMovies.add(id) : state.selMovies.delete(id);
+  bindRowToggle("[data-row]", "data-mid", (id, on, row) => {
+    on ? state.selMovies.add(id) : state.selMovies.delete(id);
+    row.classList.toggle("sel", on);
     updateMovieSum();
-  }));
+  });
   document.getElementById("m-encode").addEventListener("click", encodeMovies);
   updateMovieSum();
 }
 function updateMovieSum() {
   const sel = state.movies.filter(m => state.selMovies.has(m.id));
   const gain = sel.reduce((a, m) => a + (m.est_gain_bytes || 0), 0);
-  const el = document.getElementById("m-sum");
-  if (el) el.textContent = `${sel.length} sélectionné(s) · gain estimé ${fmtBytes(gain)}`;
+  const el = document.getElementById("sel-sum");
+  if (el) el.innerHTML = selSummary(sel.length, gain, "film");
   const btn = document.getElementById("m-encode");
-  if (btn) btn.disabled = sel.length === 0;
+  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Encoder${sel.length ? ` (${sel.length})` : ""}`; }
 }
 async function encodeMovies() {
   const ids = [...state.selMovies];
+  if (!ids.length) return;
   try {
-    const r = await api("/api/jobs/batch", {
-      method: "POST",
-      body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit, file_ids: ids }),
-    });
-    toast(`${r.count} film(s) ajouté(s) à la file`);
+    await encodeIds(ids, "film");
     state.selMovies = new Set();
-    fetchJobs();
     renderMovies();
   } catch (e) { toast(e.message, true); }
 }
@@ -563,8 +846,8 @@ async function encodeMovies() {
 // ---------- SERIES ----------
 function episodeStateBadge(e) {
   if (e.reencoded) return `<span class="chip good" title="Déjà réencodé par l'application">✓ réencodé</span>`;
-  if (e.excluded_reason) return `<span class="chip warn" title="${esc(e.excluded_reason)}">ignoré</span>`;
-  return `<span class="chip good">candidat</span>`;
+  if (e.excluded_reason) return `<span class="chip" title="${esc(e.excluded_reason)}">ignoré</span>`;
+  return `<span class="chip warn">à traiter</span>`;
 }
 const _CODEC_LABELS = {
   hevc: "HEVC", h265: "HEVC", av1: "AV1", h264: "H.264", avc: "H.264",
@@ -572,7 +855,7 @@ const _CODEC_LABELS = {
   msmpeg4v3: "DivX", wmv3: "WMV3",
 };
 function codecBadge(vcodec) {
-  if (!vcodec) return "—";
+  if (!vcodec) return "";
   const key = String(vcodec).toLowerCase();
   const label = _CODEC_LABELS[key] || vcodec.toUpperCase();
   // HEVC/AV1 are the efficient targets -> highlight as "good", legacy codecs neutral.
@@ -585,111 +868,134 @@ function epLabel(e) {
   return sn + en || "—";
 }
 
+const SERIES_SORTS = [["est_gain_bytes", "gain"], ["n_candidates", "épisodes à traiter"], ["top_score", "priorité"]];
 function renderSeries() {
   if (state.openSeries) return renderSeriesDetail();
   const ss = sortRows(state.series, state.seriesSort.key, state.seriesSort.dir);
+  if (ss.length === 0) {
+    app.innerHTML = `<div class="page-head"><h2>Séries</h2></div>` +
+      emptyState("tv", "Aucune série détectée", "Lance un scan sur ton dossier de séries.", { href: href("scan"), label: "Scanner" });
+    return;
+  }
   const maxGain = ss.reduce((a, s) => Math.max(a, s.est_gain_bytes || 0), 0);
   const ar = (k) => sortArrow(state.seriesSort, k);
-  const rows = ss.map(s => `
-    <tr data-slug="${esc(s.series_slug)}" class="srow">
-      <td class="cell-file">${esc(s.series_title || s.series_slug)}</td>
-      <td>${typeChip(s.content_type, s.is_anime, "Live action")}</td>
-      <td class="num">${s.n_candidates}/${s.n_episodes}</td>
-      <td>${gainBar(s.est_gain_bytes, maxGain)}</td>
-      <td class="col-sec"><div class="score-bar"><span style="width:${Math.min(100, s.top_score || 0)}%"></span></div></td>
-      <td><button class="btn sm ghost">Ouvrir →</button></td>
-    </tr>`).join("");
-  app.innerHTML = `
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <h2 style="margin:0">Séries <span class="muted">(${ss.length})</span>
-        <span class="muted" style="font-weight:400;font-size:13px">— triées par gain estimé</span></h2>
-      <button class="btn ghost sm" id="s-clear" title="Supprimer les données analysées des séries (le disque n'est pas touché)">🗑 Vider le cache séries</button>
-    </div>
-    ${ss.length === 0 ? `<div class="empty">Aucune série détectée. Lance un scan.</div>` : `
-    <div class="panel" style="padding:0"><div class="table-wrap"><table>
-      <thead><tr><th>Série</th>
-      <th>Type</th>
-      <th class="num sortable" data-ssort="n_candidates">Candidats${ar("n_candidates")}</th>
+  let list;
+  if (isPhone()) {
+    list = `<div class="cards">${ss.map(s => `
+      <a class="mcard nav" href="${href("series", s.series_slug)}" style="text-decoration:none;color:inherit">
+        <div>
+          <div class="mc-title">${esc(s.series_title || s.series_slug)}</div>
+          <div class="mc-chips">${typeChip(s.content_type, s.is_anime, "Série")}
+            <span class="chip ${s.n_candidates ? "warn" : "good"}">${s.n_candidates}/${s.n_episodes} à traiter</span></div>
+        </div>
+        <span class="chev">${icon("chevron")}</span>
+        <div class="mc-foot">${gainBar(s.est_gain_bytes, maxGain)}</div>
+      </a>`).join("")}</div>`;
+  } else {
+    const rows = ss.map(s => `
+      <tr data-slug="${esc(s.series_slug)}" class="srow">
+        <td class="cell-file">${esc(s.series_title || s.series_slug)}</td>
+        <td>${typeChip(s.content_type, s.is_anime, "Série")}</td>
+        <td class="num">${s.n_candidates}/${s.n_episodes}</td>
+        <td>${gainBar(s.est_gain_bytes, maxGain)}</td>
+        <td class="col-sec"><div class="score-bar"><span style="width:${Math.min(100, s.top_score || 0)}%"></span></div></td>
+        <td class="num"><span class="muted">${icon("chevron")}</span></td>
+      </tr>`).join("");
+    list = `<div class="panel flush"><div class="table-wrap"><table>
+      <thead><tr><th>Série</th><th>Type</th>
+      <th class="num sortable" data-ssort="n_candidates">À traiter${ar("n_candidates")}</th>
       <th class="sortable" data-ssort="est_gain_bytes">Gain estimé${ar("est_gain_bytes")}</th>
-      <th class="col-sec sortable" data-ssort="top_score">Score max${ar("top_score")}</th>
-      <th></th></tr></thead>
+      <th class="col-sec sortable" data-ssort="top_score">Priorité${ar("top_score")}</th>
+      <th style="width:40px"></th></tr></thead>
       <tbody>${rows}</tbody>
-    </table></div></div>`}`;
-  const sClear = document.getElementById("s-clear");
-  if (sClear) sClear.addEventListener("click", () => clearCache("series"));
+    </table></div></div>`;
+  }
+  app.innerHTML = `
+    <div class="page-head">
+      <h2>Séries <span class="count">${ss.length}</span></h2>
+      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="s-more" title="Plus d'actions" aria-label="Plus d'actions">${icon("more")}</button></div></div>
+    </div>
+    ${isPhone() ? `<div class="toolbar">${sortSelect("s-sort", state.seriesSort, SERIES_SORTS)}</div>` : ""}
+    ${list}`;
+  document.getElementById("s-more").addEventListener("click", (e) => openMenu(e.currentTarget, [
+    { icon: "trash", label: "Vider le cache séries", danger: true, run: () => clearCache("series") },
+  ]));
+  const sSort = document.getElementById("s-sort");
+  if (sSort) sSort.addEventListener("change", (e) => { state.seriesSort = { key: e.target.value, dir: "desc" }; renderSeries(); });
   app.querySelectorAll("[data-ssort]").forEach(h => h.addEventListener("click", (e) => {
     e.stopPropagation(); applySort(state.seriesSort, h.dataset.ssort, renderSeries);
   }));
-  app.querySelectorAll(".srow").forEach(tr => tr.addEventListener("click", () => openSeries(tr.dataset.slug)));
-}
-async function openSeries(slug) {
-  try {
-    state.openSeries = await api(`/api/series/${encodeURIComponent(slug)}?${cp()}`);
-    state.selEpisodes = new Set();
-    renderSeriesDetail();
-  } catch (e) { toast(e.message, true); }
+  app.querySelectorAll(".srow").forEach(tr => tr.addEventListener("click", () => navigate("series", tr.dataset.slug)));
 }
 function renderSeriesDetail() {
   const s = state.openSeries;
   const allEps = s.seasons.flatMap(se => se.episodes);
   const maxGain = allEps.reduce((a, e) => Math.max(a, e.est_gain_bytes || 0), 0);
+  const phone = isPhone();
 
   const seasons = s.seasons.map((se, idx) => {
     const ids = se.episodes.map(e => e.id);
     const allSel = ids.length > 0 && ids.every(id => state.selEpisodes.has(id));
-    const eps = se.episodes.map(e => `
-      <tr>
-        <td><input type="checkbox" data-ep="${e.id}" ${state.selEpisodes.has(e.id) ? "checked" : ""}></td>
-        <td>${epLabel(e)}</td>
-        <td class="cell-file">${esc(e.filename)}</td>
-        <td>${typeBadge(e)}</td>
-        <td>${codecBadge(e.vcodec)}</td>
-        <td>${fmtRes(e.width, e.height)}</td>
-        <td class="num">${fmtBytes(e.size_bytes)}</td>
-        <td class="num col-sec">${e.overhead_ratio ? e.overhead_ratio.toFixed(1) + "×" : "—"}</td>
-        <td>${gainBar(e.est_gain_bytes, maxGain)}</td>
-        <td>${episodeStateBadge(e)}</td>
-      </tr>`).join("");
+    let body;
+    if (phone) {
+      body = `<div class="cards">${se.episodes.map(e => {
+        const sel = state.selEpisodes.has(e.id);
+        return `<div class="mcard ${sel ? "sel" : ""}" data-row>
+          <input type="checkbox" data-ep="${e.id}" ${sel ? "checked" : ""} aria-label="Sélectionner">
+          <div>
+            <div class="mc-title">${epLabel(e)} <span class="muted" style="font-weight:400">· ${fmtBytes(e.size_bytes)}</span></div>
+            <div class="mc-chips">${episodeStateBadge(e)}${codecBadge(e.vcodec)}<span class="chip">${resLabel(e.width, e.height)}</span>${typeBadge(e)}</div>
+          </div>
+          ${e.est_gain_bytes ? `<div class="mc-foot">${gainBar(e.est_gain_bytes, maxGain)}</div>` : ""}
+        </div>`;
+      }).join("")}</div>`;
+    } else {
+      const eps = se.episodes.map(e => `
+        <tr class="${state.selEpisodes.has(e.id) ? "sel" : ""}" data-row>
+          <td style="width:40px"><input type="checkbox" data-ep="${e.id}" ${state.selEpisodes.has(e.id) ? "checked" : ""}></td>
+          <td>${epLabel(e)}</td>
+          <td class="cell-file" title="${esc(e.filename)}">${esc(e.filename)}</td>
+          <td>${typeBadge(e)}</td>
+          <td>${codecBadge(e.vcodec)}</td>
+          <td class="col-sec">${fmtRes(e.width, e.height)}</td>
+          <td class="num">${fmtBytes(e.size_bytes)}</td>
+          <td class="num col-sec">${e.overhead_ratio ? e.overhead_ratio.toFixed(1) + "×" : "—"}</td>
+          <td>${gainBar(e.est_gain_bytes, maxGain)}</td>
+          <td>${episodeStateBadge(e)}</td>
+        </tr>`).join("");
+      body = `<div class="table-wrap"><table>
+          <thead><tr><th></th><th>Ép.</th><th>Fichier</th><th>Type</th><th>Codec</th><th class="col-sec">Résolution</th>
+          <th class="num">Taille</th><th class="num col-sec">Surdébit</th><th>Gain</th><th>État</th></tr></thead>
+          <tbody>${eps}</tbody></table></div>`;
+    }
     return `
       <div class="season">
         <div class="shead">
-          <input type="checkbox" data-season-all="${idx}" ${allSel ? "checked" : ""} title="Tout cocher">
-          <strong>${se.season != null ? "Saison " + se.season : "Autres"}</strong>
-          <span class="muted">${se.n_candidates} candidat(s) · gain ${fmtBytes(se.est_gain_bytes)}</span>
+          <input type="checkbox" data-season-all="${idx}" ${allSel ? "checked" : ""} title="Tout cocher" aria-label="Tout cocher">
+          <span class="s-title">${se.season != null ? "Saison " + se.season : "Autres"}</span>
+          <span class="muted small">${se.n_candidates} à traiter · −${fmtBytes(se.est_gain_bytes)}</span>
           <span class="spacer"></span>
-          <button class="btn ghost sm" data-cand="${idx}" ${se.n_candidates === 0 ? "disabled" : ""}>Sélectionner les candidats</button>
+          <button class="btn ghost sm" data-cand="${idx}" ${se.n_candidates === 0 ? "disabled" : ""}>Cocher à traiter</button>
         </div>
-        <div class="body"><div class="table-wrap"><table>
-          <thead><tr><th></th><th>Ép.</th><th>Fichier</th><th>Type</th><th>Codec</th><th>Résolution</th>
-          <th class="num">Taille</th><th class="num col-sec">Surdébit</th><th>Gain</th><th>État</th></tr></thead>
-          <tbody>${eps}</tbody></table></div></div>
+        <div class="body">${body}</div>
       </div>`;
   }).join("");
 
-  const selList = allEps.filter(e => state.selEpisodes.has(e.id));
-  const selGain = selList.reduce((a, e) => a + (e.est_gain_bytes || 0), 0);
-
   app.innerHTML = `
-    <div class="row" style="margin-bottom:12px">
-      <button class="btn ghost sm" id="back">← Séries</button>
-      <h2 style="margin:0">${esc(s.series_title)}</h2>
+    <div class="page-head">
+      <a class="btn ghost sm icon" href="${href("series")}" aria-label="Retour aux séries">${icon("back")}</a>
+      <h2>${esc(s.series_title)}</h2>
     </div>
     ${seasons}
-    <div class="selbar">
-      ${encodeControls()}
-      <div class="spacer"></div>
-      <div class="muted">${selList.length} épisode(s) · gain estimé ${fmtBytes(selGain)}</div>
-      <button class="btn" id="s-encode" ${selList.length === 0 ? "disabled" : ""}>Encoder la sélection</button>
-    </div>`;
+    ${selectionBar("", "s-encode", 0)}`;
 
-  document.getElementById("back").addEventListener("click", () => { state.openSeries = null; renderSeries(); });
-  bindEncodeControls();
+  bindSelectionBar();
   bindTypeBadges();
-  app.querySelectorAll("input[data-ep]").forEach(cb => cb.addEventListener("change", () => {
-    const id = +cb.dataset.ep;
-    cb.checked ? state.selEpisodes.add(id) : state.selEpisodes.delete(id);
-    renderSeriesDetail();
-  }));
+  bindRowToggle("[data-row]", "data-ep", (id, on, row) => {
+    on ? state.selEpisodes.add(id) : state.selEpisodes.delete(id);
+    row.classList.toggle("sel", on);
+    updateSeriesSum();
+  });
   app.querySelectorAll("input[data-season-all]").forEach(cb => cb.addEventListener("change", () => {
     const se = s.seasons[+cb.dataset.seasonAll];
     for (const e of se.episodes) cb.checked ? state.selEpisodes.add(e.id) : state.selEpisodes.delete(e.id);
@@ -701,28 +1007,34 @@ function renderSeriesDetail() {
     renderSeriesDetail();
   }));
   document.getElementById("s-encode").addEventListener("click", encodeSeriesSelection);
+  updateSeriesSum();
+}
+function updateSeriesSum() {
+  const s = state.openSeries;
+  if (!s) return;
+  const sel = s.seasons.flatMap(se => se.episodes).filter(e => state.selEpisodes.has(e.id));
+  const gain = sel.reduce((a, e) => a + (e.est_gain_bytes || 0), 0);
+  const el = document.getElementById("sel-sum");
+  if (el) el.innerHTML = selSummary(sel.length, gain, "épisode");
+  const btn = document.getElementById("s-encode");
+  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Encoder${sel.length ? ` (${sel.length})` : ""}`; }
 }
 async function encodeSeriesSelection() {
   const ids = [...state.selEpisodes];
   if (!ids.length) return;
   try {
-    const r = await api("/api/jobs/batch", {
-      method: "POST",
-      body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit, file_ids: ids }),
-    });
-    toast(`${r.count} épisode(s) ajouté(s) à la file`);
+    await encodeIds(ids, "épisode");
     state.selEpisodes = new Set();
-    fetchJobs();
     renderSeriesDetail();
   } catch (e) { toast(e.message, true); }
 }
 
 // ---------- MAP (treemap type WinDirStat) ----------
 // Palette aligned with the site variables (accent/warn/bad/good, dark panels).
-const MAP_SCORE_STOPS = [[91, 140, 255], [240, 180, 41], [240, 85, 109]]; // accent -> warn -> bad
-const MAP_OUT_COLOR = "#3ecf8e";            // estimated size after compression (site --good)
-const MAP_SCORE_GRADIENT = "linear-gradient(90deg,#5b8cff,#f0b429,#f0556d)";
-const MAP_CAT_COLORS = { efficient: "#333a49", excluded: "#2a2f3d", reencoded: "#24304a" };
+const MAP_SCORE_STOPS = [[107, 155, 255], [245, 184, 61], [242, 107, 127]]; // accent -> warn -> bad
+const MAP_OUT_COLOR = "#34d399";            // estimated size after compression (site --good)
+const MAP_SCORE_GRADIENT = "linear-gradient(90deg,#6b9bff,#f5b83d,#f26b7f)";
+const MAP_CAT_COLORS = { efficient: "#323a4c", excluded: "#262d3b", reencoded: "#22314f" };
 const MAP_CATS = [
   { key: "candidate", label: "Candidats", swatch: "score" },
   { key: "efficient", label: "Déjà efficaces", swatch: MAP_CAT_COLORS.efficient },
@@ -730,6 +1042,8 @@ const MAP_CATS = [
   { key: "reencoded", label: "Réencodés", swatch: MAP_CAT_COLORS.reencoded },
 ];
 const MAP_OTHER_ROOT = "Autres";
+// Node-id separator: must never occur in a path (Linux roots contain "/").
+const MAP_SEP = "\u241F";
 
 let mapTree = null;      // built forest (root node)
 let mapLayout = null;    // {leaves:[{x,y,w,h,f}], dirs:[{x,y,w,h,node}]}
@@ -747,7 +1061,7 @@ async function loadMapData() {
 function mapChild(node, name) {
   let c = node.dirs.get(name);
   if (!c) {
-    c = { name, id: node.id + "/" + name, dirs: new Map(), leaves: [], size: 0, gain: 0 };
+    c = { name, id: node.id + MAP_SEP + name, dirs: new Map(), leaves: [], size: 0, gain: 0 };
     node.dirs.set(name, c);
   }
   return c;
@@ -774,7 +1088,7 @@ function mapBuildTree() {
     for (let i = 0; i < segs.length - 1; i++) node = mapChild(node, segs[i]);
     const name = segs.length ? segs[segs.length - 1] : f.filename;
     node.leaves.push({
-      name, id: node.id + "/" + name, file: f,
+      name, id: node.id + MAP_SEP + name, file: f,
       size: f.size_bytes,
       gain: f.category === "candidate" ? (f.est_gain_bytes || 0) : 0,
     });
@@ -785,7 +1099,7 @@ function mapBuildTree() {
 function mapFindNode(node, id) {
   if (node.id === id) return node;
   for (const d of node.dirs.values()) {
-    if (id === d.id || id.startsWith(d.id + "/")) return mapFindNode(d, id);
+    if (id === d.id || id.startsWith(d.id + MAP_SEP)) return mapFindNode(d, id);
   }
   return null;
 }
@@ -873,7 +1187,7 @@ function mapDraw() {
   const dpr = window.devicePixelRatio || 1;
   const z = state.mapZoom;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = "#0c0e14";
+  ctx.fillStyle = "#0a0d12";
   ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.setTransform(dpr * z.scale, 0, 0, dpr * z.scale, dpr * z.tx, dpr * z.ty);
   const px = 1 / z.scale; // 1 screen pixel in world units
@@ -925,7 +1239,7 @@ function mapDraw() {
       ctx.beginPath(); ctx.rect(d.x, d.y, d.w, 15); ctx.clip();
       ctx.font = "bold 11px system-ui, sans-serif";
       ctx.fillStyle = "#aeb6c8";
-      ctx.fillText(`${d.node.name} — ${fmtBytes(d.node.size)}`, d.x + 4, d.y + 11);
+      ctx.fillText(`${d.depth === 0 ? shortPath(d.node.name) : d.node.name} — ${fmtBytes(d.node.size)}`, d.x + 4, d.y + 11);
       ctx.restore();
     }
   }
@@ -1002,9 +1316,55 @@ function mapSelectSeries(title) {
   if (files.length) mapSetSel({ kind: "group", label: title, files });
 }
 
-// Pan state shared with the window-level listeners (bound once, the canvas
-// is recreated on every renderMap while window listeners persist).
-const mapPan = { dragging: false, moved: false, lastX: 0, lastY: 0, bound: false };
+// Pointer interactions (mouse, pen and touch share one code path):
+// drag = pan, pinch = zoom, tap = select, double-tap/double-click = open folder.
+const mapPtr = { pts: new Map(), moved: false, pinch: null, lastTap: 0, lastTapX: 0, lastTapY: 0, scrollTimer: 0 };
+
+function mapZoomAt(mx, my, ns) {
+  const z = state.mapZoom;
+  ns = Math.min(60, Math.max(1, ns));
+  const k = ns / z.scale;
+  z.tx = mx - (mx - z.tx) * k;
+  z.ty = my - (my - z.ty) * k;
+  z.scale = ns;
+  if (ns === 1) { z.tx = 0; z.ty = 0; }
+  mapDraw();
+}
+function mapOpenAt(p) {
+  const dir = mapHitDir(p);
+  if (dir) {
+    state.mapFocus = dir.node.id;
+  } else if (state.mapFocus) {
+    // Double-tap outside any folder -> go up one level.
+    const parts = state.mapFocus.split(MAP_SEP);
+    parts.pop();
+    state.mapFocus = parts.length > 1 ? parts.join(MAP_SEP) : null;
+  }
+  mapResetZoom();
+  mapRebuild();
+}
+function mapTapAt(ev) {
+  const p = mapToWorld(ev);
+  const leaf = mapHitLeaf(p);
+  if (leaf) {
+    mapSelectFile(leaf.f);
+  } else {
+    // Tapping a folder's frame/header selects its whole subtree.
+    const dir = mapHitDir(p);
+    if (dir) mapSelectFolder(dir.node); else mapSetSel(null);
+  }
+  mapRenderDetail();
+  mapDraw();
+  // Phone: bring the detail panel into view, but only once a double-tap is
+  // ruled out (scrolling between the two taps would move the target).
+  clearTimeout(mapPtr.scrollTimer);
+  if (isPhone() && state.mapSel) {
+    mapPtr.scrollTimer = setTimeout(() => {
+      const d = document.getElementById("map-detail");
+      if (d) d.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 360);
+  }
+}
 
 function mapBindCanvas() {
   const cv = mapCanvas();
@@ -1012,88 +1372,81 @@ function mapBindCanvas() {
 
   cv.addEventListener("wheel", (ev) => {
     ev.preventDefault();
-    const z = state.mapZoom;
-    const factor = Math.pow(1.0015, -ev.deltaY);
-    const ns = Math.min(60, Math.max(1, z.scale * factor));
     const r = cv.getBoundingClientRect();
-    const mx = ev.clientX - r.left, my = ev.clientY - r.top;
-    const k = ns / z.scale;
-    z.tx = mx - (mx - z.tx) * k;
-    z.ty = my - (my - z.ty) * k;
-    z.scale = ns;
-    if (ns === 1) { z.tx = 0; z.ty = 0; }
-    mapDraw();
+    mapZoomAt(ev.clientX - r.left, ev.clientY - r.top, state.mapZoom.scale * Math.pow(1.0015, -ev.deltaY));
   }, { passive: false });
 
-  cv.addEventListener("mousedown", (ev) => {
-    mapPan.dragging = true; mapPan.moved = false;
-    mapPan.lastX = ev.clientX; mapPan.lastY = ev.clientY;
+  cv.addEventListener("pointerdown", (ev) => {
+    try { cv.setPointerCapture(ev.pointerId); } catch (_) { /* pointer already gone */ }
+    mapPtr.pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (mapPtr.pts.size === 1) mapPtr.moved = false;
+    if (mapPtr.pts.size === 2) {
+      const [a, b] = [...mapPtr.pts.values()];
+      mapPtr.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), scale: state.mapZoom.scale };
+      mapPtr.moved = true; // a pinch is never a tap
+    }
   });
-  if (!mapPan.bound) {
-    mapPan.bound = true;
-    window.addEventListener("mousemove", (ev) => {
-      if (!mapPan.dragging) return;
-      const dx = ev.clientX - mapPan.lastX, dy = ev.clientY - mapPan.lastY;
-      if (Math.abs(dx) + Math.abs(dy) > 3) mapPan.moved = true;
-      if (mapPan.moved) {
-        state.mapZoom.tx += dx; state.mapZoom.ty += dy;
-        mapPan.lastX = ev.clientX; mapPan.lastY = ev.clientY;
-        mapDraw();
+  cv.addEventListener("pointermove", (ev) => {
+    const prev = mapPtr.pts.get(ev.pointerId);
+    if (!prev) {
+      // Mouse hover (no button pressed): tooltip + cursor.
+      if (ev.pointerType === "mouse") {
+        const leaf = mapHitLeaf(mapToWorld(ev));
+        cv.title = leaf
+          ? `${leaf.f.path}\n${fmtBytes(leaf.f.size_bytes)}${leaf.gain ? ` · gain estimé ${fmtBytes(leaf.gain)}` : ""}`
+          : "";
+        cv.style.cursor = leaf ? "pointer" : "default";
       }
-    });
-    window.addEventListener("mouseup", () => { mapPan.dragging = false; });
-  }
-
-  cv.addEventListener("click", (ev) => {
-    if (mapPan.moved) return; // it was a pan
-    const p = mapToWorld(ev);
-    const leaf = mapHitLeaf(p);
-    if (leaf) {
-      mapSelectFile(leaf.f);
-    } else {
-      // Clicking a folder's frame/header selects its whole subtree.
-      const dir = mapHitDir(p);
-      if (dir) mapSelectFolder(dir.node); else mapSetSel(null);
+      return;
     }
-    mapRenderDetail();
-    mapDraw();
-  });
-  cv.addEventListener("dblclick", (ev) => {
-    ev.preventDefault();
-    const p = mapToWorld(ev);
-    const dir = mapHitDir(p);
-    if (dir) {
-      state.mapFocus = dir.node.id;
-    } else if (state.mapFocus) {
-      // Double-click outside any folder -> go up one level.
-      const parts = state.mapFocus.split("/");
-      parts.pop();
-      state.mapFocus = parts.length > 1 ? parts.join("/") : null;
+    const cur = { x: ev.clientX, y: ev.clientY };
+    mapPtr.pts.set(ev.pointerId, cur);
+    if (mapPtr.pts.size >= 2 && mapPtr.pinch) {
+      const [a, b] = [...mapPtr.pts.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const r = cv.getBoundingClientRect();
+      mapZoomAt((a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top, mapPtr.pinch.scale * d / mapPtr.pinch.d);
+      return;
     }
-    mapResetZoom();
-    mapRebuild();
+    const dx = cur.x - prev.x, dy = cur.y - prev.y;
+    if (!mapPtr.moved && Math.abs(dx) + Math.abs(dy) < (ev.pointerType === "touch" ? 8 : 3)) {
+      mapPtr.pts.set(ev.pointerId, prev); // below the drag threshold: keep the origin
+      return;
+    }
+    mapPtr.moved = true;
+    if (state.mapZoom.scale > 1) {
+      state.mapZoom.tx += dx; state.mapZoom.ty += dy;
+      mapDraw();
+    }
   });
-
-  cv.addEventListener("mousemove", (ev) => {
-    const leaf = mapHitLeaf(mapToWorld(ev));
-    cv.title = leaf
-      ? `${leaf.f.path}\n${fmtBytes(leaf.f.size_bytes)}${leaf.gain ? ` · gain estimé ${fmtBytes(leaf.gain)}` : ""}`
-      : "";
-    cv.style.cursor = leaf ? "pointer" : "default";
-  });
+  const end = (ev) => {
+    if (!mapPtr.pts.has(ev.pointerId)) return;
+    mapPtr.pts.delete(ev.pointerId);
+    if (mapPtr.pts.size < 2) mapPtr.pinch = null;
+    if (ev.type !== "pointerup" || mapPtr.pts.size > 0 || mapPtr.moved) return;
+    // A tap. Two taps close together in time and space = "open".
+    const now = Date.now();
+    const dbl = now - mapPtr.lastTap < 320 &&
+      Math.abs(ev.clientX - mapPtr.lastTapX) < 24 && Math.abs(ev.clientY - mapPtr.lastTapY) < 24;
+    mapPtr.lastTap = dbl ? 0 : now;
+    mapPtr.lastTapX = ev.clientX; mapPtr.lastTapY = ev.clientY;
+    if (dbl) { clearTimeout(mapPtr.scrollTimer); mapOpenAt(mapToWorld(ev)); } else mapTapAt(ev);
+  };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
 }
 
 // --- UI pieces ---------------------------------------------------------------
 function mapRenderBreadcrumb() {
   const el = document.getElementById("map-crumb");
   if (!el) return;
-  const parts = (state.mapFocus || "").split("/").filter(Boolean);
+  const parts = (state.mapFocus || "").split(MAP_SEP).filter(Boolean);
   let acc = "";
   const items = [`<a href="#" data-crumb="">Bibliothèque</a>`];
-  for (const p of parts) {
-    acc += "/" + p;
-    items.push(`<a href="#" data-crumb="${esc(acc)}">${esc(p)}</a>`);
-  }
+  parts.forEach((p, i) => {
+    acc += MAP_SEP + p;
+    items.push(`<a href="#" data-crumb="${esc(acc)}">${esc(i === 0 ? shortPath(p) : p)}</a>`);
+  });
   el.innerHTML = items.join(`<span class="muted"> › </span>`);
   el.querySelectorAll("[data-crumb]").forEach(a => a.addEventListener("click", (ev) => {
     ev.preventDefault();
@@ -1128,7 +1481,7 @@ function mapRenderDetail() {
   if (state.mapPanelCollapsed) return;
   const sel = state.mapSel;
   if (!sel) {
-    el.innerHTML = `<div class="empty">Clique sur un fichier pour ses détails, ou sur le cadre d'un dossier pour sélectionner tout son contenu.</div>`;
+    el.innerHTML = `<div class="empty" style="padding:24px 8px">Touche un fichier pour ses détails, ou le cadre d'un dossier pour tout sélectionner.</div>`;
     return;
   }
   if (sel.kind === "group") return mapRenderGroupDetail(el, sel);
@@ -1246,22 +1599,26 @@ function mapRenderFilters() {
 }
 
 function renderMap() {
+  const phone = isPhone();
   app.innerHTML = `
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <h2 style="margin:0">Carte de la bibliothèque</h2>
-      <button class="btn ghost sm" id="map-reload">↻ Recharger</button>
+    <div class="page-head">
+      <h2>Carte</h2>
+      <div class="actions"><button class="btn ghost sm" id="map-reload">${icon("refresh")}Recharger</button></div>
     </div>
     <div class="map-layout" id="map-layout">
-      <aside class="panel map-side" id="map-filters"></aside>
+      <aside class="panel map-side"><details ${phone ? "" : "open"}><summary>${icon("sliders")}Filtres et légende</summary>
+        <div id="map-filters"></div></details></aside>
       <div class="panel map-main">
         <div class="map-toolbar">
           <div id="map-crumb" class="map-crumb"></div>
           <div class="spacer"></div>
-          <button class="btn ghost sm" id="map-zoom-out">−</button>
-          <button class="btn ghost sm" id="map-zoom-in">+</button>
+          <button class="btn ghost sm icon" id="map-zoom-out" aria-label="Dézoomer">−</button>
+          <button class="btn ghost sm icon" id="map-zoom-in" aria-label="Zoomer">+</button>
           <button class="btn ghost sm" id="map-zoom-reset">1:1</button>
         </div>
         <div class="map-canvas-wrap"><canvas id="map-canvas"></canvas></div>
+        <div class="map-hint">${phone ? "Glisser : déplacer · pincer : zoomer · double-tap : ouvrir un dossier"
+          : "Molette : zoomer · glisser : déplacer · double-clic : ouvrir un dossier"}</div>
       </div>
       <aside class="panel map-detail" id="map-detail">
         <button class="map-collapse" id="map-collapse" title="Replier / déplier">${state.mapPanelCollapsed ? "«" : "»"}</button>
@@ -1310,6 +1667,7 @@ function renderMap() {
 // ---------- QUEUE ----------
 const TERMINAL_STATES = ["DONE", "REJECTED", "CANCELLED", "FAILED"];
 const STOPPABLE_STATES = ["QUEUED", "COPYING_IN", "READY", "ENCODING", "PAUSED"];
+const RUNNING_STATES = ["COPYING_IN", "ENCODING", "PAUSED", "VALIDATING", "COPYING_BACK", "REPLACING"];
 
 // Derive series + season + episode from a filename ("Series - S04E05 - Title",
 // "Series.Name.S01E02", "Series 1x04"). Returns null for movies / no match.
@@ -1342,25 +1700,24 @@ function groupCard(g) {
   const n = jobsArr.length;
   const cnt = states => jobsArr.filter(j => states.includes(j.state)).length;
   const nAwait = cnt(["AWAITING_CONFIRMATION"]);
-  const nActive = cnt(["QUEUED", "COPYING_IN", "READY", "ENCODING", "PAUSED", "VALIDATING", "COPYING_BACK", "REPLACING"]);
+  const nActive = cnt(["QUEUED", "READY", ...RUNNING_STATES]);
   const nDone = cnt(["DONE"]);
   const nFail = cnt(["FAILED", "REJECTED", "CANCELLED"]);
   const gain = jobsArr.filter(j => j.state === "DONE").reduce((s, j) => s + (j.gain_bytes || 0), 0);
   const chips = [
-    nActive ? `<span class="chip">${nActive} en cours</span>` : "",
+    nActive ? `<span class="chip hdr">${nActive} en cours</span>` : "",
     nAwait ? `<span class="chip warn">${nAwait} à valider</span>` : "",
-    nDone ? `<span class="chip good">${nDone} terminé${nDone > 1 ? "s" : ""}</span>` : "",
+    nDone ? `<span class="chip good">${nDone} terminé${nDone > 1 ? "s" : ""}${gain ? ` · −${fmtBytes(gain)}` : ""}</span>` : "",
     nFail ? `<span class="chip bad">${nFail} échec${nFail > 1 ? "s" : ""}</span>` : "",
   ].join("");
   const body = collapsed ? "" : `<div class="job-group-body">${jobsArr.map(jobCard).join("")}</div>`;
   return `<div class="job-group ${collapsed ? "collapsed" : ""}">
     <div class="job-group-head" data-group="${esc(g.key)}">
-      <span class="chev">${collapsed ? "▸" : "▾"}</span>
-      <div class="job-group-title">${esc(g.series)} <span class="muted">— Saison ${g.season}</span></div>
-      <span class="muted job-group-count">${n} épisode${n > 1 ? "s" : ""}</span>
-      <div class="job-group-chips">${chips}</div>
-      ${nAwait ? `<button class="btn good sm" data-group-confirm="${esc(g.key)}">✓ Valider (${nAwait})</button>` : ""}
-      ${gain ? `<span class="muted">gain ${fmtBytes(gain)}</span>` : ""}
+      <span class="chev">▾</span>
+      <div class="job-group-title">${esc(g.series)} <span class="muted">· Saison ${g.season}</span></div>
+      <span class="muted job-group-count">${plural(n, "épisode")}</span>
+      <div class="job-group-chips">${chips}
+        ${nAwait ? `<button class="btn good sm" data-group-confirm="${esc(g.key)}">${icon("check")}Valider (${nAwait})</button>` : ""}</div>
     </div>
     ${body}
   </div>`;
@@ -1368,50 +1725,60 @@ function groupCard(g) {
 
 function renderQueue() {
   const jobs = [...state.jobs].reverse();
-  const nTerminal = jobs.filter(j => TERMINAL_STATES.includes(j.state)).length;
-  const nStoppable = jobs.filter(j => STOPPABLE_STATES.includes(j.state)).length;
-  const nAwaiting = jobs.filter(j => j.state === "AWAITING_CONFIRMATION").length;
+  const count = states => jobs.filter(j => states.includes(j.state)).length;
+  const nTerminal = count(TERMINAL_STATES);
+  const nStoppable = count(STOPPABLE_STATES);
+  const nAwaiting = count(["AWAITING_CONFIRMATION"]);
+  const nRunning = count(RUNNING_STATES);
+  const nQueued = count(["QUEUED", "READY"]);
+  const doneGain = jobs.filter(j => j.state === "DONE").reduce((s, j) => s + (j.gain_bytes || 0), 0);
   const groupKeys = queueGroupKeys();
   const allSeriesCollapsed = groupKeys.length > 0 && groupKeys.every(k => state.queueCollapsed.has(k));
   const paused = state.queuePaused;
-  const banner = paused
-    ? `<div class="chip warn" style="margin-bottom:12px">⏸ File en pause — aucun nouveau job ne démarre tant que tu n'as pas repris.</div>`
-    : "";
-  const header = `
-    <div class="row" style="justify-content:space-between;margin-bottom:14px">
-      <h2 style="margin:0">File d'attente</h2>
-      <div class="row">
-        <button class="btn good sm" id="q-confirm-all" ${nAwaiting === 0 ? "disabled" : ""}>✓ Tout valider${nAwaiting ? ` (${nAwaiting})` : ""}</button>
-        <button class="btn ghost sm" id="q-collapse-series" ${groupKeys.length === 0 ? "disabled" : ""}>${allSeriesCollapsed ? "⊞ Déplier séries" : "⊟ Replier séries"}</button>
-        <button class="btn ghost sm" id="q-pause-all" ${paused || nStoppable === 0 ? "disabled" : ""}>⏸ Tout mettre en pause</button>
-        <button class="btn good sm" id="q-resume-all" ${paused ? "" : "disabled"}>▶ Tout reprendre</button>
-        <button class="btn bad sm" id="q-stop-all" ${nStoppable === 0 ? "disabled" : ""}>⏹ Tout arrêter</button>
-        <button class="btn ghost sm" id="q-clear" ${nTerminal === 0 ? "disabled" : ""}>
-          Nettoyer (${nTerminal})</button>
-      </div>
-    </div>` + banner;
-  if (jobs.length === 0) { app.innerHTML = header + `<div class="empty">Aucun job.</div>`; return; }
 
-  // Group episodes of the same series+season under a foldable header; movies and
-  // lone episodes render as standalone cards. Order follows the newest-first list.
-  const order = [];
-  const groupMap = new Map();
-  for (const j of jobs) {
-    const ep = parseEpisode(j.filename);
-    const key = ep ? episodeGroupKey(ep) : null;
-    if (key) {
-      let g = groupMap.get(key);
-      if (!g) { g = { key, series: ep.series, season: ep.season, jobs: [] }; groupMap.set(key, g); order.push({ group: g }); }
-      g.jobs.push({ job: j, episode: ep.episode });
-    } else {
-      order.push({ job: j });
+  const header = `
+    <div class="page-head">
+      <h2>File d'attente</h2>
+      <div class="actions">
+        ${nAwaiting ? `<button class="btn good" id="q-confirm-all">${icon("check")}Tout valider (${nAwaiting})</button>` : ""}
+        ${paused
+          ? `<button class="btn ghost" id="q-resume-all">${icon("play")}Reprendre</button>`
+          : `<button class="btn ghost" id="q-pause-all" ${nStoppable === 0 ? "disabled" : ""}>${icon("pause")}Pause</button>`}
+        <div class="menu-wrap"><button class="btn ghost icon" id="q-more" aria-label="Plus d'actions" title="Plus d'actions">${icon("more")}</button></div>
+      </div>
+    </div>
+    ${paused ? `<div class="banner">${icon("pause")}File en pause : aucun encodage ne démarre.</div>` : ""}
+    ${jobs.length ? `<div class="qsummary">
+      <div class="qstat accent"><div class="k">En cours</div><div class="v">${nRunning}</div></div>
+      <div class="qstat"><div class="k">En attente</div><div class="v">${nQueued}</div></div>
+      <div class="qstat warn"><div class="k">À valider</div><div class="v">${nAwaiting}</div></div>
+      <div class="qstat good"><div class="k">Gagné</div><div class="v">${doneGain ? fmtBytes(doneGain) : "—"}</div></div>
+    </div>` : ""}`;
+
+  if (jobs.length === 0) {
+    app.innerHTML = header + emptyState("queue", "File vide",
+      "Sélectionne des films ou des épisodes puis « Encoder ».", { href: href("movies"), label: "Voir les films" });
+  } else {
+    // Group episodes of the same series+season under a foldable header; movies and
+    // lone episodes render as standalone cards. Order follows the newest-first list.
+    const order = [];
+    const groupMap = new Map();
+    for (const j of jobs) {
+      const ep = parseEpisode(j.filename);
+      const key = ep ? episodeGroupKey(ep) : null;
+      if (key) {
+        let g = groupMap.get(key);
+        if (!g) { g = { key, series: ep.series, season: ep.season, jobs: [] }; groupMap.set(key, g); order.push({ group: g }); }
+        g.jobs.push({ job: j, episode: ep.episode });
+      } else {
+        order.push({ job: j });
+      }
     }
+    app.innerHTML = header + order.map(item => {
+      if (item.job) return jobCard(item.job);
+      return item.group.jobs.length === 1 ? jobCard(item.group.jobs[0].job) : groupCard(item.group);
+    }).join("");
   }
-  const bodyHtml = order.map(item => {
-    if (item.job) return jobCard(item.job);
-    return item.group.jobs.length === 1 ? jobCard(item.group.jobs[0].job) : groupCard(item.group);
-  }).join("");
-  app.innerHTML = header + bodyHtml;
 
   const onClick = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
   const bulk = async (url, msg) => {
@@ -1419,41 +1786,46 @@ function renderQueue() {
     catch (e) { toast(e.message, true); }
   };
   onClick("q-confirm-all", confirmAllJobs);
-  onClick("q-collapse-series", () => {
-    const keys = queueGroupKeys();
-    const allCol = keys.length > 0 && keys.every(k => state.queueCollapsed.has(k));
-    if (allCol) keys.forEach(k => state.queueCollapsed.delete(k));
-    else keys.forEach(k => state.queueCollapsed.add(k));
-    renderQueue();
-  });
-  onClick("q-pause-all", () => bulk("/api/jobs/pause-all", "File en pause (jobs en cours et à venir)"));
+  onClick("q-pause-all", () => bulk("/api/jobs/pause-all", "File en pause"));
   onClick("q-resume-all", () => bulk("/api/jobs/resume-all", "File relancée"));
-  onClick("q-stop-all", () => {
-    if (!confirm(`Arrêter ${nStoppable} job(s) en cours/en attente ? La progression sera perdue.`)) return;
-    bulk("/api/jobs/stop-all", "Tous les jobs arrêtés");
-  });
-  const clearBtn = document.getElementById("q-clear");
-  if (clearBtn) clearBtn.addEventListener("click", async () => {
-    try {
-      const r = await api("/api/jobs/clear", { method: "POST" });
-      toast(`${r.removed} job(s) retiré(s)`);
-      fetchJobs();
-    } catch (e) { toast(e.message, true); }
-  });
+  onClick("q-more", (e) => openMenu(e.currentTarget, [
+    { icon: "fold", label: allSeriesCollapsed ? "Déplier les séries" : "Replier les séries", disabled: groupKeys.length === 0,
+      run: () => {
+        if (allSeriesCollapsed) groupKeys.forEach(k => state.queueCollapsed.delete(k));
+        else groupKeys.forEach(k => state.queueCollapsed.add(k));
+        renderQueue();
+      } },
+    { icon: "broom", label: `Retirer les terminés (${nTerminal})`, disabled: nTerminal === 0,
+      run: async () => {
+        try { const r = await api("/api/jobs/clear", { method: "POST" }); toast(`${r.removed} job(s) retiré(s)`); fetchJobs(); }
+        catch (e) { toast(e.message, true); }
+      } },
+    "-",
+    { icon: "stop", label: `Tout arrêter (${nStoppable})`, danger: true, disabled: nStoppable === 0,
+      run: () => {
+        if (!confirm(`Arrêter ${plural(nStoppable, "job")} ? La progression en cours sera perdue.`)) return;
+        bulk("/api/jobs/stop-all", "Tous les jobs arrêtés");
+      } },
+  ]));
   jobs.forEach(j => {
     const root = document.getElementById(`job-${j.id}`);
     if (!root) return;
     root.querySelectorAll("[data-act]").forEach(b => b.addEventListener("click", () => jobAction(j.id, b.dataset.act)));
     const del = root.querySelector("[data-del]");
     if (del) del.addEventListener("click", () => deleteJob(j.id));
+    const tog = root.querySelector("[data-checks]");
+    if (tog) tog.addEventListener("click", () => {
+      state.openChecks.has(j.id) ? state.openChecks.delete(j.id) : state.openChecks.add(j.id);
+      renderQueue();
+    });
   });
   // Series/season group headers: toggle fold; the confirm button acts on the group.
-  document.querySelectorAll("[data-group]").forEach(h => h.addEventListener("click", () => {
+  app.querySelectorAll("[data-group]").forEach(h => h.addEventListener("click", () => {
     const key = h.getAttribute("data-group");
     if (state.queueCollapsed.has(key)) state.queueCollapsed.delete(key); else state.queueCollapsed.add(key);
     renderQueue();
   }));
-  document.querySelectorAll("[data-group-confirm]").forEach(b => b.addEventListener("click", (ev) => {
+  app.querySelectorAll("[data-group-confirm]").forEach(b => b.addEventListener("click", (ev) => {
     ev.stopPropagation();
     confirmGroup(b.getAttribute("data-group-confirm"));
   }));
@@ -1466,13 +1838,13 @@ async function confirmSeq(ids) {
     try { await api(`/api/jobs/${id}/confirm`, { method: "POST" }); ok++; }
     catch (_) { fail++; }
   }
-  toast(fail ? `${ok} validé(s), ${fail} en échec` : `${ok} fichier(s) remplacé(s)`, fail > 0);
+  toast(fail ? `${ok} validé(s), ${fail} en échec` : `${plural(ok, "fichier remplacé", "fichiers remplacés")}`, fail > 0);
   fetchJobs();
 }
 async function confirmAllJobs() {
   const ids = state.jobs.filter(j => j.state === "AWAITING_CONFIRMATION").map(j => j.id);
   if (!ids.length) return;
-  if (!confirm(`Valider et remplacer ${ids.length} fichier(s) ?\nChaque original sera remplacé par sa version réencodée. Les remplacements se font l'un après l'autre.`)) return;
+  if (!confirm(`Remplacer ${plural(ids.length, "original", "originaux")} par la version réencodée ?`)) return;
   await confirmSeq(ids);
 }
 async function confirmGroup(key) {
@@ -1482,7 +1854,7 @@ async function confirmGroup(key) {
     return ep && episodeGroupKey(ep) === key;
   }).map(j => j.id);
   if (!ids.length) return;
-  if (!confirm(`Valider et remplacer ${ids.length} épisode(s) de cette saison ?`)) return;
+  if (!confirm(`Remplacer ${plural(ids.length, "épisode")} de cette saison ?`)) return;
   await confirmSeq(ids);
 }
 async function deleteJob(id) {
@@ -1493,61 +1865,70 @@ async function deleteJob(id) {
 }
 function jobCard(j) {
   const pct = Math.round((j.progress || 0) * 100);
-  let body = "";
+  let body = "", actions = "";
   if (j.state === "ENCODING") {
     body = `<div class="progress"><span style="width:${pct}%"></span></div>
-      <div class="meta" style="margin-top:6px">${pct}% · ${j.speed || "—"} · ETA ${fmtDur(j.eta_s)}</div>`;
+      <div class="meta" style="margin-top:6px"><strong style="color:var(--text)">${pct}%</strong> · ${esc(j.speed || "—")} · reste ${fmtDur(j.eta_s)}</div>`;
+    actions = `<button class="btn ghost sm" data-act="pause">${icon("pause")}Pause</button>
+      <button class="btn bad sm" data-act="forcestop">${icon("stop")}Arrêter</button>`;
   } else if (j.state === "PAUSED") {
     body = `<div class="progress paused"><span style="width:${pct}%"></span></div>
-      <div class="meta" style="margin-top:6px">⏸ En pause · ${pct}%</div>`;
+      <div class="meta" style="margin-top:6px">En pause à ${pct}%</div>`;
+    actions = `<button class="btn good sm" data-act="resume">${icon("play")}Reprendre</button>
+      <button class="btn bad sm" data-act="forcestop">${icon("stop")}Arrêter</button>`;
   } else if (j.state === "AWAITING_CONFIRMATION") {
-    body = validationBlock(j) + `<div class="row" style="margin-top:10px">
-      <button class="btn good sm" data-act="confirm">Valider et remplacer</button>
-      <button class="btn bad sm" data-act="reject">Rejeter</button></div>`;
+    body = validationBlock(j);
+    actions = `<button class="btn good sm" data-act="confirm">${icon("check")}Valider et remplacer</button>
+      <button class="btn bad sm" data-act="reject">Rejeter</button>`;
   } else if (j.state === "FAILED") {
-    body = `<div class="chip bad">${esc(j.error_message || "échec")}</div>`;
-  } else if (["DONE"].includes(j.state)) {
-    body = `<div class="meta">Remplacé · gain ${fmtBytes(j.gain_bytes)} (${fmtBytes(j.size_src_bytes)} → ${fmtBytes(j.size_out_bytes)})</div>`;
-  } else {
-    body = `<div class="meta">${stateLabel(j.state)}</div>`;
+    body = `<div class="err-box">${esc(j.error_message || "échec")}</div>`;
+  } else if (j.state === "DONE") {
+    body = `<div class="vsum"><span class="gain">−${fmtBytes(j.gain_bytes)}</span><span class="muted">${fmtBytes(j.size_src_bytes)} → ${fmtBytes(j.size_out_bytes)}</span></div>`;
+  } else if (!TERMINAL_STATES.includes(j.state) && ["QUEUED", "COPYING_IN", "READY"].includes(j.state)) {
+    actions = `<button class="btn ghost sm" data-act="cancel">Annuler</button>`;
   }
   const terminal = TERMINAL_STATES.includes(j.state);
-  let actions = "";
-  if (j.state === "ENCODING") {
-    actions = `<button class="btn ghost sm" data-act="pause" title="Mettre en pause">⏸ Pause</button>
-      <button class="btn bad sm" data-act="forcestop" title="Forcer l'arrêt">⏹ Arrêter</button>`;
-  } else if (j.state === "PAUSED") {
-    actions = `<button class="btn good sm" data-act="resume" title="Reprendre">▶ Reprendre</button>
-      <button class="btn bad sm" data-act="forcestop" title="Forcer l'arrêt">⏹ Arrêter</button>`;
-  } else if (["QUEUED", "COPYING_IN", "READY"].includes(j.state)) {
-    actions = `<button class="btn ghost sm" data-act="cancel">Annuler</button>`;
-  } else if (terminal) {
-    actions = `<button class="btn ghost sm job-del" data-del="${j.id}" title="Retirer de la liste">✕</button>`;
-  }
-  return `<div class="job" id="job-${j.id}">
+  const cls = j.state === "AWAITING_CONFIRMATION" ? "await" : j.state === "FAILED" ? "fail" : "";
+  return `<div class="job ${cls}" id="job-${j.id}">
     <div class="head">
-      <div><div class="name">${esc(j.filename)}</div>
-      <div class="meta">${j.codec === "SVTAV1" ? "AV1" : "HEVC"} ${j.eight_bit ? "8-bit" : "10-bit"} · ${esc(j.profile_name)} · CRF ${j.crf} · preset ${esc(j.preset)}</div></div>
-      <div style="display:flex;gap:8px;align-items:center">
+      <div style="min-width:0">
+        <div class="name">${esc(j.filename)}</div>
+        <div class="meta">${j.codec === "SVTAV1" ? "AV1" : "HEVC"} ${j.eight_bit ? "8-bit" : "10-bit"} · ${esc(j.profile_name)} · CRF ${j.crf}</div>
+      </div>
+      <div class="j-side">
         <span class="state ${j.state}">${stateLabel(j.state)}</span>
-        ${actions}
+        ${terminal ? `<button class="btn ghost sm icon" data-del="${j.id}" title="Retirer de la liste" aria-label="Retirer">${icon("x")}</button>` : ""}
       </div>
     </div>
-    ${body}
+    ${body ? `<div class="j-body">${body}</div>` : ""}
+    ${actions ? `<div class="j-actions">${actions}</div>` : ""}
   </div>`;
 }
+const CHECK_LABELS = {
+  readable: "Lisible", duration: "Durée", audio_tracks: "Pistes audio", subtitle_tracks: "Sous-titres",
+  size_gain: "Gain de taille", video_codec: "Codec vidéo", pixel_format: "Format de pixel", audio_complete: "Audio complet",
+};
 function validationBlock(j) {
   let report;
   try { report = JSON.parse(j.validation_json); } catch (_) { return ""; }
-  const checks = (report.checks || []).map(c =>
-    `<span class="check ${c.passed ? "ok" : "ko"}" title="${esc(c.detail)}">${esc(c.name)}</span>`).join("");
-  return `<div class="meta">Gain ${fmtBytes(report.gain_bytes)} (${fmtBytes(report.size_src_bytes)} → ${fmtBytes(report.size_out_bytes)})</div>
-    <div class="checks">${checks}</div>`;
+  const checks = report.checks || [];
+  const ko = checks.filter(c => !c.passed);
+  const open = state.openChecks.has(j.id) || ko.length > 0;
+  const list = checks.map(c =>
+    `<span class="check ${c.passed ? "ok" : "ko"}" title="${esc(c.detail)}">${esc(CHECK_LABELS[c.name] || c.name)}</span>`).join("");
+  return `<div class="vsum">
+      <span class="gain">−${fmtBytes(report.gain_bytes)}</span>
+      <span class="muted">${fmtBytes(report.size_src_bytes)} → ${fmtBytes(report.size_out_bytes)}</span>
+      <button type="button" class="checks-toggle" data-checks>${ko.length
+        ? `<span style="color:var(--bad)">✗ ${plural(ko.length, "contrôle échoué", "contrôles échoués")}</span>`
+        : `<span style="color:var(--good)">✓</span> ${checks.length}/${checks.length} contrôles`} ${open ? "▴" : "▾"}</button>
+    </div>
+    ${open ? `<div class="checks">${list}</div>` : ""}`;
 }
 function stateLabel(s) {
   return ({
-    QUEUED: "En attente", COPYING_IN: "Copie locale…", READY: "Prêt (copié)",
-    ENCODING: "Encodage", PAUSED: "En pause", VALIDATING: "Validation…",
+    QUEUED: "En attente", COPYING_IN: "Copie…", READY: "Prêt",
+    ENCODING: "Encodage", PAUSED: "En pause", VALIDATING: "Vérification…",
     AWAITING_CONFIRMATION: "À valider",
     COPYING_BACK: "Renvoi…", REPLACING: "Remplacement…", DONE: "Terminé",
     REJECTED: "Rejeté", CANCELLED: "Annulé", FAILED: "Échec",
@@ -1556,15 +1937,16 @@ function stateLabel(s) {
 async function jobAction(id, act) {
   try {
     if (act === "forcestop") {
-      if (!confirm("Forcer l'arrêt de cet encodage ? La progression en cours sera perdue.")) return;
+      if (!confirm("Arrêter cet encodage ? La progression sera perdue.")) return;
       await api(`/api/jobs/${id}/cancel`, { method: "POST" });
       toast("Encodage arrêté");
       fetchJobs();
       return;
     }
+    if (act === "reject" && !confirm("Rejeter ce réencodage ? L'original est conservé.")) return;
     await api(`/api/jobs/${id}/${act}`, { method: "POST" });
     if (act === "confirm") toast("Fichier remplacé");
-    if (act === "reject") toast("Job rejeté");
+    if (act === "reject") toast("Réencodage rejeté, original conservé");
     if (act === "pause") toast("Encodage en pause");
     if (act === "resume") toast("Encodage repris");
     fetchJobs();
@@ -1576,21 +1958,20 @@ let logsTimer;
 function renderLogs() {
   clearInterval(logsTimer);
   app.innerHTML = `
-    <div class="row" style="justify-content:space-between;margin-bottom:14px">
-      <h2 style="margin:0">Logs</h2>
-      <div class="row">
-        <label class="field" style="margin:0"><span>Niveau</span>
-          <select id="log-level">
-            <option value="">Tout</option>
-            <option value="INFO">INFO+</option>
-            <option value="WARNING" selected>WARNING+</option>
-            <option value="ERROR">ERROR seul</option>
-          </select></label>
-        <button class="btn ghost sm" id="log-refresh">Rafraîchir</button>
-        <button class="btn ghost sm" id="log-clear">Vider</button>
+    <div class="page-head">
+      <h2>Logs</h2>
+      <div class="actions">
+        <select id="log-level" aria-label="Niveau">
+          <option value="">Tout</option>
+          <option value="INFO">Info et +</option>
+          <option value="WARNING" selected>Avertissements et +</option>
+          <option value="ERROR">Erreurs</option>
+        </select>
+        <button class="btn ghost icon" id="log-refresh" title="Rafraîchir" aria-label="Rafraîchir">${icon("refresh")}</button>
+        <button class="btn ghost icon" id="log-clear" title="Vider" aria-label="Vider">${icon("trash")}</button>
       </div>
     </div>
-    <div class="panel" style="padding:0"><div id="log-list" class="logs"></div></div>`;
+    <div class="panel flush"><div id="log-list" class="logs"></div></div>`;
   document.getElementById("log-level").addEventListener("change", loadLogs);
   document.getElementById("log-refresh").addEventListener("click", loadLogs);
   document.getElementById("log-clear").addEventListener("click", async () => {
@@ -1606,7 +1987,7 @@ async function loadLogs() {
   const level = levelSel.value;
   try {
     const { logs } = await api(`/api/logs?limit=500${level ? "&level=" + level : ""}`);
-    if (!logs.length) { list.innerHTML = `<div class="empty">Aucun log.</div>`; return; }
+    if (!logs.length) { list.innerHTML = emptyState("logs", "Aucun log", level ? "Rien à ce niveau." : ""); return; }
     list.innerHTML = logs.slice().reverse().map(r => `
       <div class="logline ${r.level}">
         <span class="lt">${new Date(r.ts * 1000).toLocaleTimeString()}</span>
@@ -1619,11 +2000,11 @@ async function loadLogs() {
 
 // ---------- SETTINGS ----------
 function bandRows(bands, prefix) {
-  return bands.map((b, i) => {
+  return bands.map((b) => {
     const hi = b.height_max >= 100000 ? "∞" : b.height_max + "px";
     return `<tr><td>${b.height_min}–${hi}</td>
-      <td><input type="text" class="bpp-in" data-grp="${prefix}" data-hmin="${b.height_min}"
-        data-hmax="${b.height_max}" value="${b.bpp_target}" style="width:90px"></td></tr>`;
+      <td><input type="number" step="0.001" inputmode="decimal" class="bpp-in" data-grp="${prefix}" data-hmin="${b.height_min}"
+        data-hmax="${b.height_max}" value="${b.bpp_target}" style="width:110px"></td></tr>`;
   }).join("");
 }
 function collectBands(prefix) {
@@ -1634,6 +2015,7 @@ function collectBands(prefix) {
 async function renderSettings() {
   let data;
   try { data = await api("/api/settings"); } catch (e) { return toast(e.message, true); }
+  if (state.view !== "settings") return;
   const sc = data.scoring;
   const cd = data.content_detection;
   const enc = data.encoding;
@@ -1645,148 +2027,122 @@ async function renderSettings() {
       <td class="num">${p.crf_x265}</td><td>${esc(p.preset_x265)}</td>
       <td class="num">${p.crf_av1}</td><td class="num">${p.preset_av1}</td>
     </tr>`).join("");
+  const num = (id, v, attrs = "") => `<input type="number" inputmode="decimal" id="${id}" value="${v}" ${attrs}>`;
 
   app.innerHTML = `
-    <h2>Réglages</h2>
+    <div class="page-head"><h2>Réglages</h2></div>
+
     <div class="panel">
-      <h3 style="margin-top:0">Pondération du score</h3>
-      <div class="row">
-        <label class="field"><span>Poids surdébit</span><input type="text" id="set-wo" value="${sc.weight_overhead}"></label>
-        <label class="field"><span>Poids gain</span><input type="text" id="set-wg" value="${sc.weight_gain}"></label>
-        <label class="field"><span>Réf. gain (Go)</span><input type="text" id="set-gr" value="${sc.gain_ref_gb}"></label>
-        <label class="field"><span>Surdébit min.</span><input type="text" id="set-mo" value="${sc.min_overhead_ratio}"></label>
+      <h3>Encodage</h3>
+      <div class="fields">
+        <label class="field"><span>Encodages simultanés</span>${num("set-par", enc.max_parallel_encodes, 'min="1" step="1"')}</label>
+        <label class="field"><span>Analyses simultanées (scan)</span>${num("set-scan-workers", enc.scan_workers ?? 8, 'min="1" max="32" step="1"')}</label>
+        <label class="field"><span>Tag ajouté au nom</span><input type="text" id="set-tag" value="${esc(enc.filename_tag || "")}" placeholder="vide = aucun"></label>
       </div>
-      <label class="muted"><input type="checkbox" id="set-dv" ${sc.exclude_dolby_vision ? "checked" : ""}> Exclure les fichiers Dolby Vision (recommandé)</label>
-      <div class="row" style="margin-top:14px"><button class="btn" id="set-save">Enregistrer</button>
-      <span class="muted">Relance un scan pour recalculer les scores.</span></div>
+      <label class="check-line"><input type="checkbox" id="set-rw" ${enc.rewrite_codec_tags ? "checked" : ""}> <span>Renommer le codec dans le nom <span class="muted">(x264 → x265)</span></span></label>
+      <div class="section-hint" style="margin:6px 0 12px">L'audio et les sous-titres sont toujours copiés tels quels.</div>
+      <button class="btn" id="set-enc-save">Enregistrer</button>
     </div>
 
     <div class="panel">
-      <h3 style="margin-top:0">Détection du type de contenu (TMDB)</h3>
-      <label class="field"><span>Clé API TMDB (gratuite sur themoviedb.org) — détecte automatiquement l'animation/anime des films et séries.</span>
-        <input type="text" id="set-tmdb-key" value="${esc(cd.tmdb_api_key || "")}" placeholder="laisser vide pour désactiver"></label>
-      <label class="muted"><input type="checkbox" id="set-tmdb-on" ${cd.tmdb_enabled ? "checked" : ""}> Activer la détection TMDB</label>
-      <label class="field" style="margin-top:12px"><span>Mots-clés de repli (un par ligne) — utilisés si TMDB est absent/hors-ligne.</span>
-        <textarea id="set-kw" rows="3" style="width:100%;background:var(--panel-2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px">${esc((cd.animation_keywords || []).join("\\n"))}</textarea></label>
-      <div class="row"><button class="btn" id="set-cd-save">Enregistrer la détection</button>
-      <span class="muted">Prise en compte au prochain scan (résultats mis en cache).</span></div>
-    </div>
-
-    <div class="panel">
-      <h3 style="margin-top:0">Encodage & nom de sortie</h3>
-      <div class="row">
-        <label class="field" style="max-width:220px"><span>Encodages simultanés (1 encode 1080p exploite mal un 16c/32t)</span>
-          <input type="text" id="set-par" value="${enc.max_parallel_encodes}"></label>
-        <label class="field" style="max-width:220px"><span>Analyses ffprobe simultanées par scan (accélère le scan, surtout sur NAS)</span>
-          <input type="text" id="set-scan-workers" value="${enc.scan_workers ?? 8}"></label>
-        <label class="field" style="flex:1"><span>Tag ajouté au nom de fichier (ex. «&nbsp; x265&nbsp;») — laisser vide pour ne rien ajouter</span>
-          <input type="text" id="set-tag" value="${esc(enc.filename_tag || "")}" placeholder=" x265"></label>
+      <h3>Score de priorité</h3>
+      <div class="fields">
+        <label class="field"><span>Poids surdébit</span>${num("set-wo", sc.weight_overhead, 'step="0.1"')}</label>
+        <label class="field"><span>Poids gain</span>${num("set-wg", sc.weight_gain, 'step="0.1"')}</label>
+        <label class="field"><span>Gain de référence (Go)</span>${num("set-gr", sc.gain_ref_gb, 'step="0.5"')}</label>
+        <label class="field"><span>Surdébit minimum</span>${num("set-mo", sc.min_overhead_ratio, 'step="0.1"')}</label>
       </div>
-      <label class="muted"><input type="checkbox" id="set-rw" ${enc.rewrite_codec_tags ? "checked" : ""}> Réécrire les tokens de codec dans le nom/titre (x264→x265…) — sans effet sur les noms Radarr propres</label>
-      <label class="muted">🔊 L'audio et les sous-titres sont toujours copiés tels quels (aucun ré-encodage audio).</label>
-      <div class="row" style="margin-top:14px"><button class="btn" id="set-enc-save">Enregistrer</button>
-      <span class="muted">⚠️ Si Radarr/Sonarr gère tes noms, il peut renommer après coup. Métadonnées vidéo (débit) corrigées automatiquement à chaque encode.</span></div>
+      <label class="check-line"><input type="checkbox" id="set-dv" ${sc.exclude_dolby_vision ? "checked" : ""}> <span>Exclure le Dolby Vision <span class="muted">(recommandé)</span></span></label>
+      <div class="row" style="margin-top:10px"><button class="btn" id="set-save">Enregistrer</button>
+      <span class="muted small">Pris en compte au prochain scan.</span></div>
     </div>
 
     <div class="panel">
-      <h3 style="margin-top:0">Tables de référence (bits/pixel cible)</h3>
-      <div class="row" style="align-items:flex-start;gap:30px">
-        <div><div class="muted" style="margin-bottom:6px">Films (live action)</div>
+      <h3>Détection animation / anime</h3>
+      <label class="field"><span>Clé API TMDB (gratuite sur themoviedb.org)</span>
+        <input type="text" id="set-tmdb-key" value="${esc(cd.tmdb_api_key || "")}" placeholder="vide = désactivé" autocomplete="off" spellcheck="false"></label>
+      <label class="check-line"><input type="checkbox" id="set-tmdb-on" ${cd.tmdb_enabled ? "checked" : ""}> <span>Utiliser TMDB</span></label>
+      <label class="field" style="margin-top:8px"><span>Mots-clés de repli (un par ligne)</span>
+        <textarea id="set-kw" rows="3">${esc((cd.animation_keywords || []).join("\n"))}</textarea></label>
+      <div class="row"><button class="btn" id="set-cd-save">Enregistrer</button>
+      <span class="muted small">Pris en compte au prochain scan.</span></div>
+    </div>
+
+    <div class="panel">
+      <h3>Dossier de travail local</h3>
+      <div class="section-hint">Les fichiers y sont copiés, encodés puis renvoyés. Choisis un disque local rapide.</div>
+      <label class="field"><input type="text" id="set-wd" value="${esc(data.work_dir)}" spellcheck="false"></label>
+      <div class="row"><button class="btn" id="set-wd-save">Enregistrer</button>
+      <span class="muted small">Tolérance de durée : ${data.duration_tolerance_pct}%</span></div>
+    </div>
+
+    <div class="panel">
+      <h3>Cibles bits/pixel</h3>
+      <div class="section-hint">Plus bas = on attend un fichier plus compressé. L'animation compresse mieux.</div>
+      <div class="row" style="align-items:flex-start;gap:24px">
+        <div style="flex:1;min-width:220px"><div class="muted small" style="margin-bottom:6px">Films et séries</div>
           <table><thead><tr><th>Hauteur</th><th>bpp</th></tr></thead>
           <tbody>${bandRows(data.reference_bands, "live")}</tbody></table></div>
-        <div><div class="muted" style="margin-bottom:6px">Animation / Anime</div>
+        <div style="flex:1;min-width:220px"><div class="muted small" style="margin-bottom:6px">Animation / anime</div>
           <table><thead><tr><th>Hauteur</th><th>bpp</th></tr></thead>
           <tbody>${bandRows(data.animation_bands, "anim")}</tbody></table></div>
       </div>
-      <div class="row" style="margin-top:14px"><button class="btn" id="set-bands-save">Enregistrer les tables</button>
-      <span class="muted">bpp plus bas = on attend un fichier plus compressé. L'animation compresse mieux → cibles plus basses.</span></div>
+      <div class="row" style="margin-top:14px"><button class="btn" id="set-bands-save">Enregistrer</button>
+      <span class="muted small">Relance un scan pour recalculer.</span></div>
     </div>
 
     <div class="panel">
-      <h3 style="margin-top:0">Profils d'encodage</h3>
-      <div class="muted" style="margin-bottom:8px">Du plus qualitatif au plus compressé.</div>
+      <h3>Profils d'encodage</h3>
+      <div class="section-hint">Du plus qualitatif au plus compressé. CRF plus bas = meilleure qualité.</div>
       <div class="table-wrap"><table><thead><tr><th>Profil</th><th>Niveau</th><th class="num">CRF x265</th><th>Preset x265</th>
       <th class="num">CRF AV1</th><th class="num">Preset AV1</th></tr></thead>
       <tbody>${profiles}</tbody></table></div>
-      <div class="muted" style="margin-top:8px">CRF plus bas = meilleure qualité / fichier plus gros. Le gain estimé est calculé à partir du CRF et de la table bits/pixel ci-dessus.</div>
     </div>
 
     <div class="panel">
-      <h3 style="margin-top:0">ffmpeg</h3>
+      <h3>ffmpeg</h3>
       <div id="ffmpeg-info" class="muted">Chargement…</div>
       <div class="row" style="margin-top:12px">
-        <button class="btn" id="ff-check">Vérifier les mises à jour</button>
+        <button class="btn ghost" id="ff-check">${icon("refresh")}Vérifier</button>
         <button class="btn" id="ff-update">Mettre à jour ffmpeg</button>
       </div>
-      <div class="muted" style="margin-top:8px">Build GPL (libx265 + libsvtav1). La mise à jour est impossible pendant un encodage.</div>
-    </div>
-
-    <div class="panel">
-      <h3 style="margin-top:0">Dossier de travail local</h3>
-      <label class="field"><span>Les fichiers sont copiés ici depuis le NAS, encodés, puis renvoyés. Doit être sur un disque local rapide avec assez d'espace.</span>
-        <input type="text" id="set-wd" value="${esc(data.work_dir)}"></label>
-      <div class="row"><button class="btn" id="set-wd-save">Enregistrer le dossier</button>
-      <span class="muted">Tolérance de durée : ${data.duration_tolerance_pct}%</span></div>
     </div>`;
 
-  document.getElementById("set-wd-save").addEventListener("click", async () => {
-    try {
-      await api("/api/settings", { method: "PUT", body: JSON.stringify({
-        work_dir: document.getElementById("set-wd").value.trim(),
-      })});
-      toast("Dossier de travail enregistré");
-    } catch (e) { toast(e.message, true); }
+  const save = async (payload, msg) => {
+    try { await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) }); toast(msg); }
+    catch (e) { toast(e.message, true); }
+  };
+  document.getElementById("set-wd-save").addEventListener("click", () =>
+    save({ work_dir: document.getElementById("set-wd").value.trim() }, "Dossier de travail enregistré"));
+  document.getElementById("set-save").addEventListener("click", () => save({
+    weight_overhead: +document.getElementById("set-wo").value,
+    weight_gain: +document.getElementById("set-wg").value,
+    gain_ref_gb: +document.getElementById("set-gr").value,
+    min_overhead_ratio: +document.getElementById("set-mo").value,
+    exclude_dolby_vision: document.getElementById("set-dv").checked,
+  }, "Score enregistré"));
+  document.getElementById("set-cd-save").addEventListener("click", () => {
+    const kws = document.getElementById("set-kw").value.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
+    save({
+      tmdb_api_key: document.getElementById("set-tmdb-key").value.trim(),
+      tmdb_enabled: document.getElementById("set-tmdb-on").checked,
+      animation_keywords: kws,
+    }, "Détection enregistrée");
   });
-
-  document.getElementById("set-save").addEventListener("click", async () => {
-    try {
-      await api("/api/settings", { method: "PUT", body: JSON.stringify({
-        weight_overhead: +document.getElementById("set-wo").value,
-        weight_gain: +document.getElementById("set-wg").value,
-        gain_ref_gb: +document.getElementById("set-gr").value,
-        min_overhead_ratio: +document.getElementById("set-mo").value,
-        exclude_dolby_vision: document.getElementById("set-dv").checked,
-      })});
-      toast("Réglages enregistrés");
-    } catch (e) { toast(e.message, true); }
-  });
-
-  document.getElementById("set-cd-save").addEventListener("click", async () => {
-    const kws = document.getElementById("set-kw").value
-      .split(/[\n,]/).map(s => s.trim()).filter(Boolean);
-    try {
-      await api("/api/settings", { method: "PUT", body: JSON.stringify({
-        tmdb_api_key: document.getElementById("set-tmdb-key").value.trim(),
-        tmdb_enabled: document.getElementById("set-tmdb-on").checked,
-        animation_keywords: kws,
-      })});
-      toast("Détection enregistrée");
-    } catch (e) { toast(e.message, true); }
-  });
-
-  document.getElementById("set-enc-save").addEventListener("click", async () => {
+  document.getElementById("set-enc-save").addEventListener("click", () => {
     const par = parseInt(document.getElementById("set-par").value, 10);
     const sw = parseInt(document.getElementById("set-scan-workers").value, 10);
-    try {
-      await api("/api/settings", { method: "PUT", body: JSON.stringify({
-        max_parallel_encodes: Number.isFinite(par) && par > 0 ? par : 1,
-        scan_workers: Number.isFinite(sw) && sw > 0 ? Math.min(sw, 32) : 8,
-        filename_tag: document.getElementById("set-tag").value,
-        rewrite_codec_tags: document.getElementById("set-rw").checked,
-      })});
-      toast("Réglages d'encodage enregistrés");
-    } catch (e) { toast(e.message, true); }
+    save({
+      max_parallel_encodes: Number.isFinite(par) && par > 0 ? par : 1,
+      scan_workers: Number.isFinite(sw) && sw > 0 ? Math.min(sw, 32) : 8,
+      filename_tag: document.getElementById("set-tag").value,
+      rewrite_codec_tags: document.getElementById("set-rw").checked,
+    }, "Encodage enregistré");
   });
-
-  document.getElementById("set-bands-save").addEventListener("click", async () => {
-    try {
-      await api("/api/settings", { method: "PUT", body: JSON.stringify({
-        reference_bands: collectBands("live"),
-        animation_bands: collectBands("anim"),
-      })});
-      toast("Tables enregistrées — relance un scan pour recalculer");
-    } catch (e) { toast(e.message, true); }
-  });
+  document.getElementById("set-bands-save").addEventListener("click", () => save({
+    reference_bands: collectBands("live"),
+    animation_bands: collectBands("anim"),
+  }, "Tables enregistrées — relance un scan"));
 
   loadFfmpegInfo();
   document.getElementById("ff-check").addEventListener("click", () => loadFfmpegInfo());
@@ -1811,15 +2167,15 @@ async function loadFfmpegInfo() {
   const btn = document.getElementById("ff-update");
   if (btn) btn.hidden = d.update_supported === false;
   let status;
-  if (!d.version) status = `<span class="chip bad">❌ ffmpeg introuvable</span>`;
-  else if (d.update_supported === false) status = `<span class="chip good">✅ ffmpeg du système</span>`;
-  else if (d.update_available === true) status = `<span class="chip warn">⬆️ mise à jour disponible</span>`;
-  else if (d.update_available === false) status = `<span class="chip good">✅ à jour</span>`;
-  else status = `<span class="chip">⚠️ vérification impossible (hors-ligne)</span>`;
+  if (!d.version) status = `<span class="chip bad">ffmpeg introuvable</span>`;
+  else if (d.update_supported === false) status = `<span class="chip good">✓ ffmpeg du système</span>`;
+  else if (d.update_available === true) status = `<span class="chip warn">Mise à jour disponible</span>`;
+  else if (d.update_available === false) status = `<span class="chip good">✓ À jour</span>`;
+  else status = `<span class="chip">Vérification impossible (hors ligne)</span>`;
   const ver = d.version ? esc(d.version) : "—";
   const date = d.build_date ? ` · build ${esc(d.build_date)}` : "";
-  el.innerHTML = `${status}<div style="margin-top:6px">Version : <strong>${ver}</strong>${date}</div>`
-    + `<div class="muted" style="margin-top:4px">${esc(d.path || "")}</div>`;
+  el.innerHTML = `${status}<div style="margin-top:8px;color:var(--text)">Version <strong>${ver}</strong>${date}</div>`
+    + `<div class="muted small" style="margin-top:2px;word-break:break-all">${esc(d.path || "")}</div>`;
 }
 
 // ---------- boot ----------
@@ -1830,9 +2186,8 @@ async function loadFfmpegInfo() {
   if (state.profiles.length && !state.profiles.find(p => p.name === state.profile))
     state.profile = state.profiles[0].name;
   connectWS();
-  await reloadLibrary();
-  await fetchJobs();
+  await Promise.all([reloadLibrary(), fetchJobs(), loadScanRoots()]);
   loadStats();
   loadSysmon();
-  render();
+  await route();
 })();
