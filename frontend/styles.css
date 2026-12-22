@@ -739,9 +739,21 @@ body.onb-open { overflow: hidden; }
 
 /* movies table: always fits its panel (no hidden columns behind a scrollbar) */
 .mcard .mc-est { color: var(--text); }
-table.movies .cell-file { max-width: 360px; }
+table.movies .cell-file { max-width: 340px; }
 @media (max-width: 1300px) { table.movies .cell-file { max-width: 240px; } table.movies .col-sec { display: none; } }
-@media (max-width: 1000px) {
+@media (max-width: 1120px) {
   table.movies .cell-file { max-width: 190px; }
   table.movies :is(th, td):nth-child(4), table.movies :is(th, td):nth-child(8) { display: none; }  /* codec, surdébit */
 }
+@media (max-width: 900px) {
+  table.movies .cell-file { max-width: 150px; }
+  table.movies :is(th, td):nth-child(7) { display: none; }  /* taille: gain, temps and yield matter more */
+}
+
+/* Yield (gain per hour of encoding): the default sort key. */
+td.yield { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mcard .mc-yield { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Phone movie cards: size · time on the left, gain + yield on the right (no room for the bar). */
+.mcard .mc-foot.tight .gain-bar { display: none; }
+.mcard .mc-foot.tight .gain-cell { justify-content: flex-end; }
+@media (max-width: 1040px) { table.series-list .col-sec { display: none; } }

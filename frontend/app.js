@@ -139,8 +139,8 @@ const state = {
   selEpisodes: new Set(), // episode file ids selected in the open series
   selSeries: new Set(),   // whole series (slugs) selected in the series list
   openSeasons: new Set(), // "slug|season" unfolded in the series view (folded by default)
-  movieSort: { key: "score", dir: "desc" },
-  seriesSort: { key: "est_gain_bytes", dir: "desc" },
+  movieSort: { key: "yield", dir: "desc" },
+  seriesSort: { key: "yield", dir: "desc" },
   movieQuery: "",
   scans: {}, // scan_id -> {scan_id, root, running, done, total, probed, cached, errors, current_path}
   scanRoots: [],
@@ -862,9 +862,22 @@ function gainBar(bytes, maxBytes) {
 }
 
 // ---------- sortable tables (client-side) ----------
+// Yield = estimated bytes saved per second of encoding: the default order
+// (most disk space freed per hour of work first). 0 when either is unknown.
+function yieldOf(x) { return x.est_s > 0 && x.est_gain_bytes > 0 ? x.est_gain_bytes / x.est_s : 0; }
+function fmtYield(x) {
+  const y = yieldOf(x) * 3600;
+  if (!y) return "—";
+  if (y >= 10 * GB) return (y / GB).toFixed(0) + " Go/h";
+  if (y >= GB / 10) return (y / GB).toFixed(1) + " Go/h";
+  return y >= 1e6 ? (y / 1e6).toFixed(0) + " Mo/h" : "<1 Mo/h";
+}
+const YIELD_TITLE = "Rendement : gain estimé par heure d'encodage";
+function sortVal(x, key) { return key === "yield" ? yieldOf(x) : (x[key] ?? 0); }
 function sortRows(arr, key, dir) {
-  const s = [...arr].sort((a, b) => (a[key] ?? 0) - (b[key] ?? 0));
-  return dir === "asc" ? s : s.reverse();
+  // Stable, so ties (e.g. no time estimate yet) keep the server order.
+  const sign = dir === "asc" ? 1 : -1;
+  return [...arr].sort((a, b) => sign * (sortVal(a, key) - sortVal(b, key)));
 }
 function sortArrow(st, key) {
   return st.key === key ? (st.dir === "desc" ? " ▼" : " ▲") : "";
@@ -892,7 +905,7 @@ function bindRowToggle(selector, attr, onToggle) {
 }
 
 // ---------- MOVIES ----------
-const MOVIE_SORTS = [["score", "priorité"], ["est_gain_bytes", "gain"], ["overhead_ratio", "surdébit"], ["size_bytes", "taille"], ["est_s", "temps d'encodage"]];
+const MOVIE_SORTS = [["yield", "rendement"], ["score", "priorité"], ["est_gain_bytes", "gain"], ["overhead_ratio", "surdébit"], ["size_bytes", "taille"], ["est_s", "temps d'encodage"]];
 // "≈ 3h20" ("~" = rough: not enough measured encodes of this kind yet).
 function estText(x) { return x.est_s ? fmtEst(x.est_s, x.est_approx) : "—"; }
 function estTitle(x) { return `Temps d'encodage estimé${x.est_approx ? " (grossier : pas encore de mesure)" : ""}`; }
@@ -926,7 +939,7 @@ function renderMovies() {
           <div class="mc-chips">${typeBadge(m)}${codecBadge(m.vcodec)}<span class="chip">${resLabel(m.width, m.height)}</span>${hdr(m)}
             ${m.overhead_ratio ? `<span class="chip warn" title="Débit actuel / débit cible">${m.overhead_ratio.toFixed(1)}×</span>` : ""}</div>
         </div>
-        <div class="mc-foot"><span class="mc-size">${fmtBytes(m.size_bytes)}${m.est_s ? ` · <span class="mc-est" title="${estTitle(m)}">${estText(m)}</span>` : ""}</span>${gainBar(m.est_gain_bytes, maxGain)}</div>
+        <div class="mc-foot${yieldOf(m) ? " tight" : ""}"><span class="mc-size">${fmtBytes(m.size_bytes)}${m.est_s ? ` · <span class="mc-est" title="${estTitle(m)}">${estText(m)}</span>` : ""}</span>${gainBar(m.est_gain_bytes, maxGain)}${yieldOf(m) ? `<span class="mc-yield" title="${YIELD_TITLE}">${fmtYield(m)}</span>` : ""}</div>
       </div>`;
     }).join("")}</div>`;
   } else {
@@ -943,7 +956,7 @@ function renderMovies() {
         <td class="num" title="Débit actuel : ${fmtBitrate(m.video_bitrate_bps)}">${m.overhead_ratio ? m.overhead_ratio.toFixed(1) + "×" : "—"}</td>
         <td>${gainBar(m.est_gain_bytes, maxGain)}</td>
         <td class="num" style="white-space:nowrap" title="${estTitle(m)}">${estText(m)}</td>
-        <td class="col-sec"><div class="score-bar" title="Score ${Math.round(m.score || 0)}"><span style="width:${Math.min(100, m.score || 0)}%"></span></div></td>
+        <td class="num yield" title="${YIELD_TITLE}">${fmtYield(m)}</td>
       </tr>`;
     }).join("");
     list = `<div class="panel flush"><div class="table-wrap"><table class="movies">
@@ -954,7 +967,7 @@ function renderMovies() {
           <th class="num sortable" data-msort="overhead_ratio" title="Débit actuel / débit cible">Surdébit${ar("overhead_ratio")}</th>
           <th class="sortable" data-msort="est_gain_bytes">Gain estimé${ar("est_gain_bytes")}</th>
           <th class="num sortable" data-msort="est_s" title="Temps d'encodage estimé">Temps${ar("est_s")}</th>
-          <th class="col-sec sortable" data-msort="score">Score${ar("score")}</th>
+          <th class="num sortable" data-msort="yield" title="${YIELD_TITLE}">Rendement${ar("yield")}</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table></div></div>`;
@@ -1051,7 +1064,7 @@ function epLabel(e) {
   return sn + en || "—";
 }
 
-const SERIES_SORTS = [["est_gain_bytes", "gain"], ["n_candidates", "épisodes à traiter"], ["top_score", "priorité"]];
+const SERIES_SORTS = [["yield", "rendement"], ["est_gain_bytes", "gain"], ["n_candidates", "épisodes à traiter"]];
 function renderSeries() {
   if (state.openSeries) return renderSeriesDetail();
   const ss = sortRows(state.series, state.seriesSort.key, state.seriesSort.dir);
@@ -1079,7 +1092,7 @@ function renderSeries() {
           <div class="mc-chips">${progressChips(s)}</div>
         </a>
         <a class="chev" href="${href("series", s.series_slug)}" aria-label="Ouvrir">${icon("chevron")}</a>
-        ${s.est_gain_bytes ? `<div class="mc-foot">${gainBar(s.est_gain_bytes, maxGain)}</div>` : ""}
+        ${s.est_gain_bytes ? `<div class="mc-foot">${gainBar(s.est_gain_bytes, maxGain)}${yieldOf(s) ? `<span class="mc-yield" title="${YIELD_TITLE}">${fmtYield(s)}</span>` : ""}</div>` : ""}
       </div>`).join("")}</div>`;
   } else {
     const rows = ss.map(s => `
@@ -1089,13 +1102,15 @@ function renderSeries() {
         <td><div class="chips-line">${progressChips(s)}</div></td>
         <td class="num col-sec">${fmtBytes(s.size_bytes)}</td>
         <td>${s.est_gain_bytes ? gainBar(s.est_gain_bytes, maxGain) : ""}</td>
+        <td class="num yield" title="${YIELD_TITLE}">${fmtYield(s)}</td>
         <td class="num"><span class="muted">${icon("chevron")}</span></td>
       </tr>`).join("");
-    list = `<div class="panel flush"><div class="table-wrap"><table>
+    list = `<div class="panel flush"><div class="table-wrap"><table class="series-list">
       <thead><tr><th></th><th>Série</th>
       <th class="sortable" data-ssort="n_candidates">Épisodes${ar("n_candidates")}</th>
       <th class="num col-sec sortable" data-ssort="size_bytes">Taille${ar("size_bytes")}</th>
       <th class="sortable" data-ssort="est_gain_bytes">Gain estimé${ar("est_gain_bytes")}</th>
+      <th class="num sortable" data-ssort="yield" title="${YIELD_TITLE}">Rendement${ar("yield")}</th>
       <th style="width:40px"></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div></div>`;
