@@ -64,7 +64,7 @@ function movieTitle(m) {
   if (!m.title) return m.filename || "";
   return m.year ? `${m.title} (${m.year})` : m.title;
 }
-function plural(n, one, many) { return `${n} ${n > 1 ? (many || one + "s") : one}`; }
+// plural(n, one, many), t() and tn() come from i18n.js.
 
 let toastTimer;
 function toast(msg, bad) {

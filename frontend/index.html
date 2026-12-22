@@ -15,30 +15,34 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="#/scan" aria-label="Accueil">
+    <a class="brand" href="#/scan" aria-label="Accueil" data-i18n-aria="Accueil">
       <img class="logo" src="icon.svg" alt="" width="28" height="28" />
       <span class="brand-name">VideoLibrary<strong>Optimizer</strong></span>
     </a>
-    <nav class="tabs" id="tabs" aria-label="Navigation"></nav>
+    <nav class="tabs" id="tabs" aria-label="Navigation" data-i18n-aria="Navigation"></nav>
     <div class="top-status">
       <div class="qctl hidden" id="qctl"></div>
-      <div class="gain-total hidden" id="gain-total" title="Espace total économisé par les réencodages validés"></div>
+      <div class="gain-total hidden" id="gain-total" title="Espace total économisé par les réencodages validés" data-i18n-title="Espace total économisé par les réencodages validés"></div>
       <div class="sysmon hidden" id="sysmon"></div>
-      <div class="conn" id="conn" title="Connexion au serveur">
+      <div class="conn" id="conn" title="Connexion au serveur" data-i18n-title="Connexion au serveur">
         <span id="ws-dot" class="dot offline"></span>
-        <span id="ws-label">hors ligne</span>
+        <span id="ws-label" data-i18n="hors ligne">hors ligne</span>
       </div>
     </div>
   </header>
 
   <main id="app"></main>
 
-  <nav class="bottomnav" id="bottomnav" aria-label="Navigation"></nav>
+  <nav class="bottomnav" id="bottomnav" aria-label="Navigation" data-i18n-aria="Navigation"></nav>
   <div class="sheet-backdrop hidden" id="sheet-backdrop"></div>
   <div class="sheet hidden" id="sheet" role="dialog" aria-modal="true"></div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
+  <script src="i18n.js"></script>
+  <script src="i18n-en.js"></script>
+  <script src="i18n-en-onboarding.js"></script>
+  <script>i18nApplyStatic();</script>
   <script src="onboarding.js"></script>
   <script src="app.js"></script>
 </body>
