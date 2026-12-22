@@ -518,6 +518,29 @@ def test_series_carry_time_estimates(client):
     assert "est_s" not in c.get("/api/series/gamma").json()["seasons"][0]
 
 
+def test_movies_carry_time_estimates(client):
+    c, state = client
+    for name, dur in (("Short", 3000.0), ("Long", 9000.0)):
+        path = f"/lib/{name}.mkv"
+        state.scan_repo.upsert(MediaFile(
+            id=None, path=path, size_bytes=9_000_000_000, mtime=1.0,
+            probe=ProbeResult(
+                path=path, size_bytes=9_000_000_000, duration_s=dur, width=1920, height=1080,
+                fps=24.0, vcodec="h264", pix_fmt="yuv420p", is_hdr=False, is_dolby_vision=False,
+                video_bitrate_bps=20_000_000, overall_bitrate_bps=20_000_000, raw_json="{}",
+            ),
+            classification=Classification(kind=MediaKind.MOVIE, title=name),
+            score=ScoreResult(bpp_real=0.4, bpp_target=0.05, overhead_ratio=8.0,
+                              est_out_bytes=2_000_000_000, est_gain_bytes=7_000_000_000,
+                              score=80.0),
+        ), 1.0)
+    movies = {m["title"]: m for m in
+              c.get("/api/movies?codec=X265&profile=Light").json()["movies"]}
+    assert movies["Long"]["est_s"] == pytest.approx(3 * movies["Short"]["est_s"], abs=3)
+    assert movies["Short"]["est_s"] > 0 and movies["Short"]["est_approx"] is True
+    assert all("est_s" not in m for m in c.get("/api/movies").json()["movies"])
+
+
 def test_copy_to_work_setting_roundtrip(client):
     c, _ = client
     assert c.get("/api/settings").json()["encoding"]["copy_to_work"] is True

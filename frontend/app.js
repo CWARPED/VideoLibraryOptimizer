@@ -892,7 +892,10 @@ function bindRowToggle(selector, attr, onToggle) {
 }
 
 // ---------- MOVIES ----------
-const MOVIE_SORTS = [["score", "priorité"], ["est_gain_bytes", "gain"], ["overhead_ratio", "surdébit"], ["size_bytes", "taille"]];
+const MOVIE_SORTS = [["score", "priorité"], ["est_gain_bytes", "gain"], ["overhead_ratio", "surdébit"], ["size_bytes", "taille"], ["est_s", "temps d'encodage"]];
+// "≈ 3h20" ("~" = rough: not enough measured encodes of this kind yet).
+function estText(x) { return x.est_s ? fmtEst(x.est_s, x.est_approx) : "—"; }
+function estTitle(x) { return `Temps d'encodage estimé${x.est_approx ? " (grossier : pas encore de mesure)" : ""}`; }
 function filteredMovies() {
   const q = state.movieQuery.trim().toLowerCase();
   const ms = sortRows(state.movies, state.movieSort.key, state.movieSort.dir);
@@ -923,7 +926,7 @@ function renderMovies() {
           <div class="mc-chips">${typeBadge(m)}${codecBadge(m.vcodec)}<span class="chip">${resLabel(m.width, m.height)}</span>${hdr(m)}
             ${m.overhead_ratio ? `<span class="chip warn" title="Débit actuel / débit cible">${m.overhead_ratio.toFixed(1)}×</span>` : ""}</div>
         </div>
-        <div class="mc-foot"><span class="mc-size">${fmtBytes(m.size_bytes)}</span>${gainBar(m.est_gain_bytes, maxGain)}</div>
+        <div class="mc-foot"><span class="mc-size">${fmtBytes(m.size_bytes)}${m.est_s ? ` · <span class="mc-est" title="${estTitle(m)}">${estText(m)}</span>` : ""}</span>${gainBar(m.est_gain_bytes, maxGain)}</div>
       </div>`;
     }).join("")}</div>`;
   } else {
@@ -934,22 +937,23 @@ function renderMovies() {
         <td class="cell-file" title="${esc(m.filename)}"><strong>${esc(movieTitle(m))}</strong> ${hdr(m)}<span class="sub">${esc(m.filename)}</span></td>
         <td>${typeBadge(m)}</td>
         <td>${codecBadge(m.vcodec)}</td>
-        <td>${fmtRes(m.width, m.height)}</td>
+        <td title="${fmtRes(m.width, m.height)}">${resLabel(m.width, m.height)}</td>
         <td class="num col-sec">${fmtDur(m.duration_s)}</td>
         <td class="num">${fmtBytes(m.size_bytes)}</td>
-        <td class="num col-sec">${fmtBitrate(m.video_bitrate_bps)}</td>
-        <td class="num">${m.overhead_ratio ? m.overhead_ratio.toFixed(1) + "×" : "—"}</td>
+        <td class="num" title="Débit actuel : ${fmtBitrate(m.video_bitrate_bps)}">${m.overhead_ratio ? m.overhead_ratio.toFixed(1) + "×" : "—"}</td>
         <td>${gainBar(m.est_gain_bytes, maxGain)}</td>
+        <td class="num" style="white-space:nowrap" title="${estTitle(m)}">${estText(m)}</td>
         <td class="col-sec"><div class="score-bar" title="Score ${Math.round(m.score || 0)}"><span style="width:${Math.min(100, m.score || 0)}%"></span></div></td>
       </tr>`;
     }).join("");
-    list = `<div class="panel flush"><div class="table-wrap"><table>
+    list = `<div class="panel flush"><div class="table-wrap"><table class="movies">
         <thead><tr>
           <th style="width:40px"><input type="checkbox" id="m-all" ${allSel ? "checked" : ""} aria-label="Tout sélectionner"></th>
-          <th>Film</th><th>Type</th><th>Codec</th><th>Résolution</th><th class="num col-sec">Durée</th>
-          <th class="num sortable" data-msort="size_bytes">Taille${ar("size_bytes")}</th><th class="num col-sec">Débit</th>
+          <th>Film</th><th>Type</th><th>Codec</th><th>Image</th><th class="num col-sec">Durée</th>
+          <th class="num sortable" data-msort="size_bytes">Taille${ar("size_bytes")}</th>
           <th class="num sortable" data-msort="overhead_ratio" title="Débit actuel / débit cible">Surdébit${ar("overhead_ratio")}</th>
           <th class="sortable" data-msort="est_gain_bytes">Gain estimé${ar("est_gain_bytes")}</th>
+          <th class="num sortable" data-msort="est_s" title="Temps d'encodage estimé">Temps${ar("est_s")}</th>
           <th class="col-sec sortable" data-msort="score">Score${ar("score")}</th>
         </tr></thead>
         <tbody>${rows}</tbody>

@@ -736,3 +736,12 @@ body.onb-open { overflow: hidden; }
   .onb { padding: 0; place-items: stretch; }
   .onb-card { max-height: none; height: 100dvh; border-radius: 0; border: 0; padding: 14px 16px 24px; }
 }
+
+/* movies table: always fits its panel (no hidden columns behind a scrollbar) */
+.mcard .mc-est { color: var(--text); }
+table.movies .cell-file { max-width: 360px; }
+@media (max-width: 1300px) { table.movies .cell-file { max-width: 240px; } table.movies .col-sec { display: none; } }
+@media (max-width: 1000px) {
+  table.movies .cell-file { max-width: 190px; }
+  table.movies :is(th, td):nth-child(4), table.movies :is(th, td):nth-child(8) { display: none; }  /* codec, surdébit */
+}

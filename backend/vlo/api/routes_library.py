@@ -111,7 +111,10 @@ async def list_movies(
         movies = state.scan_repo.list_movies(
             only_candidates=only_candidates, limit=limit, offset=offset
         )
-    return {"movies": [media_to_dict(m) for m in movies]}
+    samples = state.job_manager.samples()
+    return {"movies": [
+        {**media_to_dict(m), **_est_fields(state, [m], cd, profile, samples)} for m in movies
+    ]}
 
 
 def _file_category(d: dict) -> str:
