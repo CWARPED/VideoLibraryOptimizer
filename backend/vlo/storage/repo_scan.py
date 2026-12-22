@@ -165,7 +165,7 @@ class ScanRepo:
             self._db.conn.commit()
 
     def list_movies(
-        self, *, only_candidates: bool = True, limit: int = 500, offset: int = 0
+        self, *, only_candidates: bool = True, limit: int | None = None, offset: int = 0
     ) -> list[MediaFile]:
         clause = "WHERE kind = ?"
         params: list[Any] = [MediaKind.MOVIE.value]
@@ -175,7 +175,7 @@ class ScanRepo:
             rows = self._db.conn.execute(
                 f"SELECT * FROM media_file {clause} "
                 "ORDER BY score DESC LIMIT ? OFFSET ?",
-                (*params, limit, offset),
+                (*params, -1 if limit is None else limit, offset),  # -1 = no limit
             ).fetchall()
         return [self._row_to_media(r) for r in rows]
 

@@ -541,6 +541,29 @@ def test_movies_carry_time_estimates(client):
     assert all("est_s" not in m for m in c.get("/api/movies").json()["movies"])
 
 
+def test_movies_list_is_not_capped(client):
+    c, state = client
+    n = 620
+    for i in range(n):
+        path = f"/lib/M{i}.mkv"
+        state.scan_repo.upsert(MediaFile(
+            id=None, path=path, size_bytes=9_000_000_000, mtime=1.0,
+            probe=ProbeResult(
+                path=path, size_bytes=9_000_000_000, duration_s=6000.0, width=1920, height=1080,
+                fps=24.0, vcodec="h264", pix_fmt="yuv420p", is_hdr=False, is_dolby_vision=False,
+                video_bitrate_bps=20_000_000, overall_bitrate_bps=20_000_000, raw_json="{}",
+            ),
+            classification=Classification(kind=MediaKind.MOVIE, title=f"M{i}"),
+            score=ScoreResult(bpp_real=0.4, bpp_target=0.05, overhead_ratio=8.0,
+                              est_out_bytes=2_000_000_000, est_gain_bytes=7_000_000_000,
+                              score=80.0),
+        ), 1.0)
+    assert len(c.get("/api/movies").json()["movies"]) == n
+    assert len(c.get("/api/movies?codec=X265&profile=Light").json()["movies"]) == n
+    page = c.get("/api/movies?codec=X265&profile=Light&limit=50&offset=600").json()["movies"]
+    assert len(page) == 20
+
+
 def test_copy_to_work_setting_roundtrip(client):
     c, _ = client
     assert c.get("/api/settings").json()["encoding"]["copy_to_work"] is True

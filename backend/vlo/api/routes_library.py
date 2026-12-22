@@ -90,7 +90,7 @@ def _rescore(state, media: list[MediaFile], codec: Codec | None, profile: str | 
 async def list_movies(
     request: Request,
     only_candidates: bool = Query(True),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int | None = Query(None, ge=1),  # default: the whole library
     offset: int = Query(0, ge=0),
     codec: str | None = Query(None),
     profile: str | None = Query(None),
@@ -100,13 +100,13 @@ async def list_movies(
 
     if cd and profile:
         # Recompute against the chosen codec/profile, then filter + sort here.
-        movies = state.scan_repo.list_movies(only_candidates=False, limit=5000, offset=0)
+        movies = state.scan_repo.list_movies(only_candidates=False)
         _rescore(state, movies, cd, profile)
         if only_candidates:
             movies = [m for m in movies if m.score and m.score.excluded_reason is None
                       and m.reencoded_at is None]
         movies.sort(key=lambda m: (m.score.score if m.score else 0), reverse=True)
-        movies = movies[offset:offset + limit]
+        movies = movies[offset:None if limit is None else offset + limit]
     else:
         movies = state.scan_repo.list_movies(
             only_candidates=only_candidates, limit=limit, offset=offset
