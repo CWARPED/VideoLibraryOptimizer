@@ -39,8 +39,8 @@ from ..storage.repo_settings import SettingsRepo
 from ..storage.repo_stats import EncodeStatsRepo
 from ..storage.repo_trash import TrashRepo
 from ..ws.broadcaster import Broadcaster
+from . import automation, pipeline, planner
 from . import estimate as est
-from . import pipeline
 from .diskspace import ensure_space
 
 logger = logging.getLogger("vlo.jobs")
@@ -116,16 +116,34 @@ class JobManager:
         self._sendback_hold = False  # tests: keep CONFIRMED jobs waiting
         # Called after each replacement (re-probe/re-score the new file).
         self.on_replaced: Callable[[Job], Awaitable[None]] | None = None
+        # Automation (jobs/automation.py): why the queue is held back right now
+        # ("schedule" / "busy"), the encodes frozen for that reason, and the
+        # user's "run now anyway" (lasts until the queue stops).
+        self._auto_hold: str | None = None
+        self._auto_paused: set[int] = set()
+        self._auto_override = False
+        self._auto_task: asyncio.Task | None = None
+        self._busy = automation.BusyDetector()
+        self.auto_interval_s = 10.0
+        # () -> (CPU % used by other programs, GPU %); set by the app wiring.
+        self.activity_sampler: Callable[[], tuple[float | None, float | None]] | None = None
+        self.clock_minutes: Callable[[], int] = _local_minutes
+        # Notifications: called with ("job_failed" | "queue_done", details).
+        self.on_event: Callable[[str, dict], None] | None = None
+        self._run = {"ok": 0, "failed": 0, "gain": 0}  # since the queue last emptied
 
     # --- lifecycle ------------------------------------------------------
     async def start(self) -> None:
         self._recover_replacements()
+        # Outside the allowed hours nothing may start, not even for a second.
+        self._auto_hold = automation.hold_reason(self._auto_config(), self.clock_minutes(), False)
         # Jobs stopped mid-validation keep their complete output: only re-check.
         revalidate = self._resumable_validations()
         requeued = self._jobs.reset_interrupted(exclude_ids=[j.id for j in revalidate])
         self._dispatcher = asyncio.create_task(self._run_dispatcher(), name="vlo-dispatcher")
         self._trash_task = asyncio.create_task(self._trash_loop(), name="vlo-trash")
         self._sendback_task = asyncio.create_task(self._sendback_loop(), name="vlo-sendback")
+        self._auto_task = asyncio.create_task(self._automation_loop(), name="vlo-automation")
         for job in revalidate:
             logger.info("job %s: was validating at shutdown, checking the output again", job.id)
             self._start_revalidation(job)
@@ -143,6 +161,8 @@ class JobManager:
             task.cancel()
         if self._trash_task is not None:
             self._trash_task.cancel()
+        if self._auto_task is not None:
+            self._auto_task.cancel()
         if self._sendback_task is not None:
             self._sendback_task.cancel()
             try:
@@ -634,6 +654,7 @@ class JobManager:
         pid = self._pids.get(job_id)
         if pid is None or not resume_process(pid):
             raise ValueError("impossible de reprendre l'encodage")
+        self._auto_paused.discard(job_id)
         self._clock_resume(job_id)
         self._set_state(job_id, JobState.ENCODING)
 
@@ -654,6 +675,7 @@ class JobManager:
         restarted without any encode starting (or being lost).
         """
         self._cfg_repo.set("queue_stopped", True)
+        self._auto_override = False
         self._broadcast_queue()
 
     def pause_all(self) -> int:
@@ -664,6 +686,9 @@ class JobManager:
         restart, so after one the queue waits instead of starting by itself."""
         self._paused = True
         self._cfg_repo.set("queue_stopped", True)
+        # The user takes over: encodes frozen by the automation are now his.
+        self._auto_override = False
+        self._auto_paused.clear()
         n = 0
         for job in self._jobs.list(state=JobState.ENCODING):
             try:
@@ -694,7 +719,11 @@ class JobManager:
         self._paused = False
         self._cfg_repo.set("queue_stopped", False)
         n = 0
+        held = self._auto_held()
         for job in self._jobs.list(state=JobState.PAUSED):
+            if held:  # outside the allowed hours / PC in use: they stay frozen
+                self._auto_paused.add(job.id)  # type: ignore[arg-type]
+                continue
             try:
                 self.resume(job.id)
                 n += 1
@@ -723,6 +752,7 @@ class JobManager:
             if self._fill_pools():  # a slot may have freed while filling -> refill
                 continue
             self._stop_when_drained()
+            self._notify_when_drained()
             await self._wake.wait()
 
     def _stop_when_drained(self) -> None:
@@ -733,13 +763,128 @@ class JobManager:
         if self._copying or self._encoding or self._pending_jobs():
             return
         self._cfg_repo.set("queue_stopped", True)
+        self._auto_override = False
         logger.info("queue: nothing left to encode, queue stopped")
         self._broadcast_queue()
 
+    def _notify_when_drained(self) -> None:
+        """Everything that was launched is encoded and checked: tell the user once."""
+        if not (self._run["ok"] or self._run["failed"]):
+            return
+        if self._copying or self._encoding or self._validating or self._pending_jobs():
+            return
+        summary = {
+            **self._run,
+            "awaiting": len(self._jobs.list(state=JobState.AWAITING_CONFIRMATION)),
+            "auto_confirm": self._auto_confirm(),
+        }
+        self._run = {"ok": 0, "failed": 0, "gain": 0}
+        self._emit("queue_done", summary)
+
+    def _emit(self, event: str, details: dict) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event, details)
+        except Exception:
+            logger.exception("event hook failed (%s)", event)
+
+    # --- automation: time window + "PC in use" ---------------------------
+    def _auto_config(self) -> automation.AutoConfig:
+        g = self._cfg_repo.get
+        return automation.AutoConfig(
+            schedule_enabled=bool(g("schedule_enabled", False)),
+            schedule_start=str(g("schedule_start", "23:00")),
+            schedule_end=str(g("schedule_end", "07:00")),
+            pause_when_busy=bool(g("pause_when_busy", False)),
+            busy_sensitivity=str(g("busy_sensitivity", "normal")),
+        )
+
+    def _auto_confirm(self) -> bool:
+        """Replace originals without waiting for the user. Only with a trash:
+        it is then the safety net (the original can still be restored)."""
+        return bool(self._cfg_repo.get("auto_confirm", False)) and self._trash_days() > 0
+
+    def _auto_held(self) -> bool:
+        return self._auto_hold is not None and not self._auto_override
+
+    def auto_status(self) -> dict:
+        cfg = self._auto_config()
+        return {
+            "hold": self._auto_hold if self._auto_held() else None,
+            "override": self._auto_override,
+            "resume_at": cfg.schedule_start if self._auto_hold == automation.HOLD_SCHEDULE
+            else None,
+        }
+
+    def set_auto_hold(self, reason: str | None) -> None:
+        """Apply the automation's verdict: freeze the running encodes and hold
+        the queue (``reason``), or let everything go again (``None``)."""
+        was_held = self._auto_held()
+        changed = reason != self._auto_hold
+        self._auto_hold = reason
+        held = self._auto_held()
+        if held and not was_held:
+            for job in self._jobs.list(state=JobState.ENCODING):
+                try:
+                    self.pause(job.id)  # type: ignore[arg-type]
+                    self._auto_paused.add(job.id)  # type: ignore[arg-type]
+                except ValueError:
+                    pass
+            logger.info("queue: held by the automation (%s)", reason)
+        elif was_held and not held:
+            self._release_auto_paused()
+            logger.info("queue: automation hold lifted")
+        if changed or held != was_held:
+            self._broadcast_queue()
+
+    def _release_auto_paused(self) -> None:
+        ids, self._auto_paused = self._auto_paused, set()
+        if not self._paused:  # a global pause by the user keeps them frozen
+            for jid in ids:
+                try:
+                    self.resume(jid)
+                except ValueError:
+                    pass
+        self._wake.set()
+
+    def run_now(self) -> None:
+        """"Run now anyway": ignore the time window / PC load until the queue
+        stops (or empties), and start it."""
+        self._auto_override = True
+        self._release_auto_paused()
+        self.resume_all()
+
+    def automation_tick(self, load: tuple[float | None, float | None] | None = None) -> None:
+        """One evaluation of the rules. ``load`` = (CPU % used by other
+        programs, GPU %), sampled by the caller when "pause while the PC is in
+        use" is on."""
+        cfg = self._auto_config()
+        if not cfg.pause_when_busy:
+            self._busy.reset()
+        elif load is not None:
+            self._busy.update(load[0], load[1], self._mono(), cfg.busy_sensitivity)
+        busy = self._busy.busy  # no new sample: keep the last verdict
+        self.set_auto_hold(automation.hold_reason(cfg, self.clock_minutes(), busy))
+
+    async def _automation_loop(self) -> None:
+        while not self._stopping:
+            try:
+                load = None
+                if self.activity_sampler is not None and self._auto_config().pause_when_busy:
+                    # In a thread: it walks the process list and may call nvidia-smi.
+                    load = await asyncio.to_thread(self.activity_sampler)
+                self.automation_tick(load)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("automation tick failed")
+            await asyncio.sleep(self.auto_interval_s)
+
     def _fill_pools(self) -> bool:
         """Start as much work as capacity/disk allow. True if anything started."""
-        if self._paused or self.is_stopped():
-            return False  # global pause: hold every future job until resumed
+        if self._paused or self.is_stopped() or self._auto_held():
+            return False  # paused / stopped / outside the allowed hours: start nothing
         started = False
         mx = self._max_parallel()
         # Encode pool: pull staged (READY) jobs into free encode slots.
@@ -851,6 +996,11 @@ class JobManager:
             job.id, JobState.FAILED,
             error_message=msg or type(exc).__name__, finished_at=self._now(),
         )
+        self._count_failure(job, msg or type(exc).__name__)
+
+    def _count_failure(self, job: Job, reason: str) -> None:
+        self._run["failed"] += 1
+        self._emit("job_failed", {"name": Path(job.source_path).name, "reason": reason})
 
     # --- phase 1: prefetch copy -----------------------------------------
     async def _copy_phase_safe(self, job: Job, cancel_event: threading.Event) -> None:
@@ -1062,6 +1212,7 @@ class JobManager:
                 error_message=f"validation failed: {', '.join(failed)}",
                 finished_at=self._now(),
             )
+            self._count_failure(job, f"validation failed: {', '.join(failed)}")
             return
 
         if cancel_event.is_set():  # cancelled during validation
@@ -1071,6 +1222,11 @@ class JobManager:
         # Wait for the user. Output stays on local disk.
         logger.info("job %s: ready for confirmation (gain %d bytes)", job.id, report.gain_bytes)
         self._set_state(job.id, JobState.AWAITING_CONFIRMATION)
+        self._run["ok"] += 1
+        self._run["gain"] += max(0, report.gain_bytes or 0)
+        if self._auto_confirm():
+            logger.info("job %s: confirmed automatically", job.id)
+            self.request_confirm(job.id)
 
     # --- restart: resume interrupted validations ---------------------------
     def _resumable_validations(self) -> list[Job]:
@@ -1256,7 +1412,7 @@ class JobManager:
             "finish_in_s": round(max([*run_end, *wait_end], default=0.0)),
             "approx": approx,
             "parallel": self._max_parallel(),
-            "held": self._paused or self.is_stopped(),
+            "held": self._paused or self.is_stopped() or self._auto_held(),
             "jobs": jobs,
         }
 
@@ -1316,8 +1472,49 @@ class JobManager:
             "queue_ahead": len(running) + len(waiting),
             "approx": approx or ap_q,
             "parallel": par,
-            "held": self._paused or self.is_stopped(),
+            "held": self._paused or self.is_stopped() or self._auto_held(),
             "files": files,
+        }
+
+    def plan(self, media: Sequence[MediaFile], codec: Codec, profile_name: str,
+             budget_s: float) -> dict:
+        """Simple mode: the best-yield files of ``media`` (already scored for
+        this codec/profile) that can be encoded within ``budget_s`` from now,
+        the current queue included."""
+        profile = self._cfg_repo.get_profile(profile_name)
+        if profile is None:
+            raise ValueError(f"unknown profile: {profile_name}")
+        _, preset = resolve_encode_params(profile, codec)
+        samples = self._stats.all()
+        par = self._max_parallel()
+        queue_s = float(self.queue_estimate()["finish_in_s"])
+        by_id: dict[int, MediaFile] = {}
+        items: list[planner.PlanItem] = []
+        approx = False
+        for mf in media:
+            if mf.id is None or mf.score is None:
+                continue
+            secs, ap = self._file_estimate(mf, codec.value, profile_name, str(preset),
+                                           samples, par)
+            if secs <= 0 or mf.score.est_gain_bytes <= 0:
+                continue
+            approx = approx or ap
+            by_id[mf.id] = mf
+            items.append(planner.PlanItem(mf.id, mf.score.est_gain_bytes, secs))
+        chosen = planner.pick(items, max(0.0, budget_s - queue_s), par)
+        return {
+            "codec": codec.value,
+            "profile": profile_name,
+            "budget_s": round(budget_s),
+            "queue_s": round(queue_s),
+            "parallel": par,
+            "candidates": len(items),
+            "count": len(chosen),
+            "file_ids": [it.id for it in chosen],
+            "est_s": round(planner.duration(chosen, par)),
+            "gain_bytes": sum(it.gain_bytes for it in chosen),
+            "approx": approx,
+            "media": [by_id[it.id] for it in chosen],
         }
 
     def _on_progress(self, job_id: int, p: EncodeProgress) -> None:
@@ -1376,6 +1573,7 @@ class JobManager:
             "type": "queue",
             "paused": self._paused,
             "stopped": self.is_stopped(),
+            "auto": self.auto_status(),
             "running": list(self._encoding.keys()),
             "copying": list(self._copying.keys()),
             "validating": list(self._validating.keys()),
@@ -1392,6 +1590,12 @@ class JobManager:
     def _cleanup_workdir(self, job: Job) -> None:
         if job.work_dir:
             shutil.rmtree(job.work_dir, ignore_errors=True)
+
+
+def _local_minutes() -> int:
+    """Minutes since midnight, local time (the schedule is in the user's time)."""
+    lt = time.localtime()
+    return lt.tm_hour * 60 + lt.tm_min
 
 
 def encode_input(job: Job) -> Path:

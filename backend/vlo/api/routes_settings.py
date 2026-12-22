@@ -12,11 +12,12 @@ from pydantic import BaseModel
 from .. import ffmpeg_dist
 from ..config import BUNDLED_FFMPEG_DIR
 from ..core.models import EncodeProfile
+from ..integrations import service as integration_service
 from ..metadata.keywords import DEFAULT_ANIMATION_KEYWORDS
 from ..metadata.tmdb import TmdbClient
 from ..oscompat import FFMPEG_DOWNLOAD_SUPPORTED, exe_name, ffmpeg_install_hint, platform_name
 from .common import get_state
-from .schemas import ProfileUpdate, SettingsUpdate
+from .schemas import IntegrationTest, ProfileUpdate, SettingsUpdate
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -28,6 +29,9 @@ _KV_KEYS = (
     "tmdb_api_key", "tmdb_enabled", "animation_keywords",
     "max_parallel_encodes", "filename_tag", "rewrite_codec_tags",
     "scan_workers", "trash_days", "copy_to_work", "onboarding_done",
+    "language", "auto_confirm", "schedule_enabled", "schedule_start", "schedule_end",
+    "pause_when_busy", "busy_sensitivity",
+    *integration_service.KEYS, *integration_service.BOOL_KEYS,
 )
 
 
@@ -71,6 +75,16 @@ async def get_settings_endpoint(request: Request):
             "copy_to_work": repo.get("copy_to_work", s.copy_to_work),
         },
         "trash_days": repo.get("trash_days", s.trash_days),
+        "language": repo.get("language", None),
+        "automation": {
+            "auto_confirm": bool(repo.get("auto_confirm", False)),
+            "schedule_enabled": bool(repo.get("schedule_enabled", False)),
+            "schedule_start": repo.get("schedule_start", "23:00"),
+            "schedule_end": repo.get("schedule_end", "07:00"),
+            "pause_when_busy": bool(repo.get("pause_when_busy", False)),
+            "busy_sensitivity": repo.get("busy_sensitivity", "normal"),
+        },
+        "integrations": state.integrations.config(),
         # First-run assistant: done once finished/skipped. Installs that already
         # scanned a library (before the assistant existed) never see it.
         "onboarding_done": _onboarding_done(state),
@@ -81,8 +95,17 @@ async def get_settings_endpoint(request: Request):
 
 @router.put("/settings")
 async def update_settings(update: SettingsUpdate, request: Request):
-    repo = get_state(request).settings_repo
+    state = get_state(request)
+    repo = state.settings_repo
     data = update.model_dump(exclude_none=True)
+    # Replacing without asking is only allowed with a trash to restore from.
+    trash_days = data.get("trash_days", repo.get("trash_days", state.settings.trash_days))
+    auto = data.get("auto_confirm", repo.get("auto_confirm", False))
+    if auto and not trash_days and ("auto_confirm" in data or "trash_days" in data):
+        raise HTTPException(
+            status_code=400,
+            detail="La validation automatique a besoin de la corbeille (au moins 1 jour).",
+        )
     for key in (*_SCORING_KEYS, *_KV_KEYS):
         if key in data:
             repo.set(key, data[key])
@@ -103,7 +126,17 @@ async def update_settings(update: SettingsUpdate, request: Request):
         repo.replace_reference_bands(
             [(int(a), int(b), float(c)) for a, b, c in data["animation_bands"]], "animation"
         )
+    if any(k.startswith(("schedule_", "pause_when_busy", "busy_")) for k in data):
+        state.job_manager.automation_tick()  # the new window applies at once
     return {"ok": True, "updated": list(data.keys())}
+
+
+@router.post("/integrations/test")
+async def integration_test(body: IntegrationTest, request: Request):
+    """Try to reach Plex / Jellyfin / Sonarr / Radarr, or send a test notification."""
+    svc = get_state(request).integrations
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, svc.test, body.target, body.values)
 
 
 @router.get("/profiles")

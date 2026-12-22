@@ -10,11 +10,13 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from .activity import ActivitySampler
 from .auth import AuthService
 from .config import Settings, get_settings
 from .core.enums import MediaKind
 from .core.errors import ProbeError
 from .core.models import Classification, ProbeResult, ScoreResult
+from .integrations.service import IntegrationService
 from .jobs.manager import JobManager
 from .logbuffer import setup_logging
 from .metadata.keywords import DEFAULT_ANIMATION_KEYWORDS, looks_like_animation
@@ -84,6 +86,7 @@ class AppState:
     scans: dict[str, ScanSession] = field(default_factory=dict)
     auth: AuthService | None = None
     preview: PreviewService = field(default_factory=lambda: PreviewService("ffmpeg", "ffprobe"))
+    integrations: IntegrationService | None = None
 
     def set_ffmpeg(self, ffmpeg: str, ffprobe: str) -> None:
         """Use a newly installed ffmpeg/ffprobe without restarting."""
@@ -340,11 +343,24 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         ),
     )
 
+    state.integrations = IntegrationService(settings_repo.get)
+
     async def _after_replace(job) -> None:
         # Re-probe + re-score the replaced file so it no longer shows up as a
         # heavy candidate.
-        if job.media_file_id is not None:
-            await state.refresh_media_file(job.media_file_id)
+        if job.media_file_id is None:
+            return
+        await state.refresh_media_file(job.media_file_id)
+        # Then tell Plex / Jellyfin / Sonarr / Radarr (if configured).
+        mf = scan_repo.get_by_id(job.media_file_id)
+        if mf is not None and state.integrations is not None:
+            kind = mf.classification.kind if mf.classification else None
+            state.integrations.file_replaced(
+                job.source_path, mf.path,
+                {MediaKind.MOVIE: "movie", MediaKind.EPISODE: "episode"}.get(kind, ""),
+            )
 
     job_manager.on_replaced = _after_replace
+    job_manager.on_event = state.integrations.notify_soon
+    job_manager.activity_sampler = ActivitySampler().sample
     return state

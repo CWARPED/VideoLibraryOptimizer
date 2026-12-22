@@ -18,7 +18,7 @@ from ..core.enums import Codec, MediaKind
 from ..core.models import MediaFile
 from ..scoring.score import compute_score
 from .common import get_state
-from .schemas import ContentTypeUpdate, exclusion_category, media_to_dict
+from .schemas import ContentTypeUpdate, PlanRequest, exclusion_category, media_to_dict
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -240,6 +240,35 @@ async def list_series(
     summary.sort(key=lambda s: s["est_gain_bytes"], reverse=True)
     _annotate_queue(summary, state, adjust=False)
     return {"series": summary}
+
+
+# Simple mode: the user picks a goal, the profile follows.
+PLAN_PROFILES = {"quality": "Light", "space": "Compact"}
+
+
+@router.post("/plan")
+async def plan_encodes(req: PlanRequest, request: Request):
+    """Simple mode: the files that free the most space within a time budget
+    (films and episodes together, best yield first). Nothing is queued: the
+    answer's ``file_ids`` go to ``POST /api/jobs/batch``."""
+    state = get_state(request)
+    profile = PLAN_PROFILES[req.goal]
+    media = [*state.scan_repo.list_movies(only_candidates=False),
+             *state.scan_repo.list_all_episodes()]
+    _rescore(state, media, req.codec, profile)
+    pending = pending_media_ids(state)
+    eligible = [m for m in media if m.score and m.score.excluded_reason is None
+                and m.reencoded_at is None and m.id not in pending]
+    try:
+        plan = state.job_manager.plan(eligible, req.codec, profile, req.budget_s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    chosen = plan.pop("media")
+    kinds = [m.classification.kind if m.classification else None for m in chosen]
+    plan["n_movies"] = sum(1 for k in kinds if k is MediaKind.MOVIE)
+    plan["n_episodes"] = sum(1 for k in kinds if k is MediaKind.EPISODE)
+    plan["goal"] = req.goal
+    return plan
 
 
 @router.delete("/movies")

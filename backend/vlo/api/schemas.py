@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -66,6 +66,45 @@ class SettingsUpdate(BaseModel):
     scan_workers: int | None = Field(default=None, ge=1, le=32)
     # Days an original stays in the trash after a replacement (0 = no trash).
     trash_days: float | None = Field(default=None, ge=0, le=365)
+    # UI language, also used for the notifications.
+    language: Literal["fr", "en"] | None = None
+    # Automation: replace without asking, time window, pause while the PC is in use.
+    auto_confirm: bool | None = None
+    schedule_enabled: bool | None = None
+    schedule_start: str | None = Field(default=None, pattern=r"^([01]?\d|2[0-3]):[0-5]\d$")
+    schedule_end: str | None = Field(default=None, pattern=r"^([01]?\d|2[0-3]):[0-5]\d$")
+    pause_when_busy: bool | None = None
+    busy_sensitivity: Literal["low", "normal", "high"] | None = None
+    # Integrations (empty string = off).
+    plex_url: str | None = None
+    plex_token: str | None = None
+    jellyfin_url: str | None = None
+    jellyfin_api_key: str | None = None
+    sonarr_url: str | None = None
+    sonarr_api_key: str | None = None
+    radarr_url: str | None = None
+    radarr_api_key: str | None = None
+    notify_ntfy_url: str | None = None
+    notify_discord_webhook: str | None = None
+    notify_telegram_token: str | None = None
+    notify_telegram_chat: str | None = None
+    notify_on_done: bool | None = None
+    notify_on_failure: bool | None = None
+
+
+class IntegrationTest(BaseModel):
+    """Check one integration with the values typed in the form (saved or not)."""
+
+    target: Literal["plex", "jellyfin", "sonarr", "radarr", "ntfy", "discord", "telegram"]
+    values: dict[str, str] = Field(default_factory=dict)
+
+
+class PlanRequest(BaseModel):
+    """Simple mode: what to encode within a time budget."""
+
+    goal: Literal["quality", "space"]
+    budget_s: float = Field(gt=0, le=90 * 86400)
+    codec: Codec = Codec.X265
 
 
 # --- exclusion categorisation ------------------------------------------

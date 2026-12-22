@@ -94,6 +94,7 @@ async def list_jobs(
         "estimate": {k: v for k, v in estimate.items() if k != "jobs"},
         "paused": mgr.is_paused(),
         "stopped": mgr.is_stopped(),
+        "auto": mgr.auto_status(),
     }
 
 
@@ -154,6 +155,13 @@ async def stop_now(request: Request):
 async def resume_all_jobs(request: Request):
     """Resume every paused job."""
     return {"ok": True, "resumed": get_state(request).job_manager.resume_all()}
+
+
+@router.post("/jobs/run-now")
+async def run_now(request: Request):
+    """Start the queue now, ignoring the time window / PC load until it stops."""
+    get_state(request).job_manager.run_now()
+    return {"ok": True}
 
 
 @router.post("/jobs/stop-all")

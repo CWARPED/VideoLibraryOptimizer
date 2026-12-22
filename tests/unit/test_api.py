@@ -648,3 +648,101 @@ def test_ffmpeg_install_hint_per_distro(tmp_path):
     assert "dnf" in ffmpeg_install_hint(f)
     f.write_text("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n")
     assert "apt" in ffmpeg_install_hint(f)
+
+
+# --- simple mode, automation settings, integrations ------------------------
+def test_plan_picks_best_yield_within_budget(client):
+    c, state = client
+    big = _add_movie(state, path="/lib/Big.Movie.1080p.mkv")
+    _add_movie(state, path="/lib/Done.Movie.1080p.mkv", reencoded=True)
+    r = c.post("/api/plan", json={"goal": "quality", "budget_s": 30 * 86400})
+    assert r.status_code == 200
+    plan = r.json()
+    assert plan["profile"] == "Light" and plan["codec"] == "X265"
+    assert plan["file_ids"] == [big] and plan["count"] == 1
+    assert plan["n_movies"] == 1 and plan["n_episodes"] == 0
+    assert plan["gain_bytes"] > 0 and plan["est_s"] > 0
+    assert "media" not in plan
+    # More compression -> another profile and a bigger gain for the same file.
+    space = c.post("/api/plan", json={"goal": "space", "budget_s": 30 * 86400}).json()
+    assert space["profile"] == "Compact" and space["gain_bytes"] > plan["gain_bytes"]
+    # A budget shorter than the file: nothing fits, and nothing was queued.
+    tiny = c.post("/api/plan", json={"goal": "quality", "budget_s": 60}).json()
+    assert tiny["count"] == 0 and tiny["candidates"] == 1
+    assert c.get("/api/jobs").json()["jobs"] == []
+
+
+def test_plan_ignores_files_already_in_the_queue(client):
+    c, state = client
+    fid = _add_movie(state)
+    c.post("/api/jobs/stop-after-current")
+    assert c.post("/api/jobs/batch", json={
+        "codec": "X265", "profile_name": "Light", "file_ids": [fid]}).status_code == 200
+    plan = c.post("/api/plan", json={"goal": "quality", "budget_s": 30 * 86400}).json()
+    assert plan["count"] == 0 and plan["candidates"] == 0
+    assert plan["queue_s"] > 0
+
+
+def test_plan_rejects_bad_requests(client):
+    c, _ = client
+    assert c.post("/api/plan", json={"goal": "fast", "budget_s": 60}).status_code == 422
+    assert c.post("/api/plan", json={"goal": "space", "budget_s": 0}).status_code == 422
+
+
+def test_automation_settings_roundtrip_and_validation(client):
+    c, _ = client
+    s = c.get("/api/settings").json()
+    assert s["automation"] == {
+        "auto_confirm": False, "schedule_enabled": False, "schedule_start": "23:00",
+        "schedule_end": "07:00", "pause_when_busy": False, "busy_sensitivity": "normal"}
+    assert s["language"] is None
+    r = c.put("/api/settings", json={
+        "schedule_enabled": True, "schedule_start": "22:30", "schedule_end": "06:00",
+        "pause_when_busy": True, "busy_sensitivity": "high", "language": "en"})
+    assert r.status_code == 200
+    s = c.get("/api/settings").json()
+    assert s["automation"]["schedule_start"] == "22:30"
+    assert s["automation"]["busy_sensitivity"] == "high"
+    assert s["language"] == "en"
+    assert c.put("/api/settings", json={"schedule_start": "25:00"}).status_code == 422
+    assert c.put("/api/settings", json={"busy_sensitivity": "max"}).status_code == 422
+    assert c.put("/api/settings", json={"language": "de"}).status_code == 422
+
+
+def test_schedule_setting_applies_at_once(client):
+    c, state = client
+    mgr = state.job_manager
+    mgr.clock_minutes = lambda: 15 * 60
+    c.put("/api/settings", json={"schedule_enabled": True})
+    jobs = c.get("/api/jobs").json()
+    assert jobs["auto"] == {"hold": "schedule", "override": False, "resume_at": "23:00"}
+    assert c.post("/api/jobs/run-now").json() == {"ok": True}
+    assert c.get("/api/jobs").json()["auto"]["override"] is True
+    c.put("/api/settings", json={"schedule_enabled": False})
+    assert c.get("/api/jobs").json()["auto"]["hold"] is None
+
+
+def test_auto_confirm_needs_a_trash(client):
+    c, _ = client
+    assert c.put("/api/settings", json={"auto_confirm": True}).status_code == 200
+    r = c.put("/api/settings", json={"trash_days": 0})
+    assert r.status_code == 400 and "corbeille" in r.json()["detail"]
+    assert c.put("/api/settings", json={"auto_confirm": False, "trash_days": 0}).status_code == 200
+    assert c.put("/api/settings", json={"auto_confirm": True}).status_code == 400
+    assert c.get("/api/settings").json()["automation"]["auto_confirm"] is False
+
+
+def test_integration_settings_and_test_endpoint(client):
+    c, _ = client
+    s = c.get("/api/settings").json()["integrations"]
+    assert s["plex_url"] == "" and s["notify_on_done"] is True
+    c.put("/api/settings", json={"plex_url": " http://nas:32400 ", "plex_token": "t",
+                                 "notify_on_failure": False})
+    s = c.get("/api/settings").json()["integrations"]
+    assert s["plex_url"] == "http://nas:32400" and s["notify_on_failure"] is False
+    r = c.post("/api/integrations/test", json={"target": "sonarr", "values": {}})
+    assert r.json() == {"ok": False, "error": "missing", "detail": ""}
+    r = c.post("/api/integrations/test", json={
+        "target": "radarr", "values": {"radarr_url": "nas:7878", "radarr_api_key": "k"}})
+    assert r.json()["ok"] is False and r.json()["error"] == "invalid_url"
+    assert c.post("/api/integrations/test", json={"target": "kodi"}).status_code == 422
