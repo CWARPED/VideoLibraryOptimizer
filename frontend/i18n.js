@@ -44,6 +44,27 @@ function t(s, vars) {
   return out;
 }
 
+// Messages written by the server (API errors, a job's error message) are
+// French sentences, some with a variable part ("… réessaie dans 12 s"). They
+// are translated on display: exact entry first, then the patterns registered
+// with i18nRegisterPatterns("en", [[/^regex (.+)$/, "text $1"], ...]). Parts
+// captured by a group are themselves translated when they are known messages.
+function i18nRegisterPatterns(lang, patterns) {
+  I18N.patterns = I18N.patterns || {};
+  I18N.patterns[lang] = (I18N.patterns[lang] || []).concat(patterns);
+}
+function tServer(msg) {
+  if (!msg || I18N.lang === "fr") return msg;
+  const s = String(msg);
+  const d = I18N.dict[I18N.lang] || {};
+  if (Object.prototype.hasOwnProperty.call(d, s)) return d[s];
+  for (const [re, out] of ((I18N.patterns || {})[I18N.lang] || [])) {
+    const m = s.match(re);
+    if (m) return out.replace(/\$(\d)/g, (_, i) => tServer(m[+i] ?? ""));
+  }
+  return s;
+}
+
 // French: plural above 1 ("0 film", "2 films"); English: plural unless 1.
 function i18nIsPlural(n) { return I18N.lang === "fr" ? n > 1 : n !== 1; }
 // "3 films": `one` / `many` are French source words, each translated on its own.
