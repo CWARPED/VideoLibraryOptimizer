@@ -41,7 +41,7 @@ def setup(tmp_path: Path):
     srt.write_text("1\n00:00:01,000 --> 00:00:04,000\nBonjour\n", encoding="utf-8")
     _clip(work / "Movie.mkv", srt, ["-c:v", "libx264"])
     _clip(work / "out.mkv", srt, ["-c:v", "libx265", "-x265-params", "log-level=error"])
-    settings = Settings(db_path=tmp_path / "t.db", work_dir=tmp_path / "work", trusted_hosts=["testclient"])
+    settings = Settings(queue_manual_start=False, db_path=tmp_path / "t.db", work_dir=tmp_path / "work", trusted_hosts=["testclient"])
     state = build_app_state(settings)
     job_id = state.jobs_repo.create(Job(
         id=None, media_file_id=None, source_path=str(tmp_path / "lib" / "Movie.mkv"),

@@ -218,6 +218,7 @@ function handleWS(m) {
     case "job_progress":
       patchJob(m.job_id, { progress: m.progress, speed: m.speed, eta_s: m.eta_s, state: m.state });
       refreshTitle();
+      renderQctl();
       renderQueueSoon();
       break;
     case "job_state":
@@ -327,6 +328,78 @@ function refreshQueueBadge() {
     b.classList.toggle("hidden", active === 0);
   });
   refreshTitle();
+  renderQctl();
+}
+
+// ---------- queue control (top bar, every page) ----------
+// The queue only runs when started: adding files never starts an encode.
+function queueStatus() {
+  const c = (st) => state.jobs.filter(j => st.includes(j.state)).length;
+  const enc = state.jobs.filter(j => j.state === "ENCODING");
+  const busy = c(["COPYING_IN", "ENCODING", "VALIDATING"]);
+  const waiting = c(["QUEUED", "READY"]);
+  let mode;
+  if (state.queuePaused) mode = "paused";
+  else if (state.queueStopped) mode = busy ? "finishing" : "stopped";
+  else mode = busy || waiting ? "running" : "idle";
+  const pct = enc.length ? Math.round(Math.min(...enc.map(j => (j.progress || 0) * 100))) : null;
+  return { mode, busy, waiting, enc: enc.length, pct, live: c(["COPYING_IN", "ENCODING", "PAUSED"]) };
+}
+// After adding files: say whether they will start or wait for "Lancer".
+function addedMsg(what) {
+  return state.queueStopped || state.queuePaused
+    ? `${what} à la file · « Lancer » en haut pour démarrer` : `${what} à la file`;
+}
+async function queueCmd(url, msg) {
+  try { await api(url, { method: "POST" }); toast(msg); fetchJobs(); }
+  catch (e) { toast(e.message, true); }
+}
+function launchQueue() { return queueCmd("/api/jobs/resume-all", "File lancée"); }
+function stopNow(q) {
+  if (!confirm(`Arrêter maintenant ? ${plural(q.live, "encodage en cours est perdu", "encodages en cours sont perdus")} mais ${q.live > 1 ? "restent" : "reste"} dans la file : « Lancer » ${q.live > 1 ? "les reprend" : "le reprend"} depuis le début.`)) return;
+  queueCmd("/api/jobs/stop-now", "File arrêtée, encodages remis en attente");
+}
+function queueMenuItems(q) {
+  const items = [];
+  if (q.mode === "stopped" || q.mode === "finishing") {
+    items.push({ icon: "play", label: `Lancer la file${q.waiting ? ` (${q.waiting})` : ""}`, disabled: !q.waiting && q.mode === "stopped", run: launchQueue });
+  }
+  if (q.mode === "paused") items.push({ icon: "play", label: "Reprendre", run: launchQueue });
+  if (q.mode === "running") {
+    items.push({ icon: "pause", label: "Pause", disabled: !q.enc, run: () => queueCmd("/api/jobs/pause-all", "File en pause") });
+    items.push({ icon: "stop", label: "Arrêter après les encodages en cours", disabled: !q.busy,
+      run: () => queueCmd("/api/jobs/stop-after-current", "Arrêt après les encodages en cours") });
+  }
+  if (q.live) items.push({ icon: "stop", label: "Arrêter maintenant", run: () => stopNow(q) });
+  items.push("-", { icon: "queue", label: "Voir la file", run: () => navigate("queue") });
+  return items;
+}
+let qctlDirty = false;
+function renderQctl() {
+  const el = document.getElementById("qctl");
+  if (!el) return;
+  if (el.querySelector(".menu")) { qctlDirty = true; return; }  // don't yank an open menu
+  qctlDirty = false;
+  const q = queueStatus();
+  if (q.mode === "idle" || (q.mode === "stopped" && !q.waiting)) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  el.classList.remove("hidden");
+  let html;
+  if (q.mode === "stopped") {
+    html = `<button class="btn good sm" id="qctl-btn" title="Lancer la file (${plural(q.waiting, "fichier")} en attente)">${icon("play")}<span>Lancer</span><span class="qctl-n">${q.waiting}</span></button>`;
+  } else {
+    const label = q.mode === "running" ? (q.pct != null ? `${q.pct} %` : "En cours")
+      : q.mode === "paused" ? "En pause" : "Arrêt…";
+    const ic = q.mode === "running" ? "play" : q.mode === "paused" ? "pause" : "stop";
+    const tip = q.mode === "running" ? "File en cours" : q.mode === "paused" ? "File en pause" : "La file s'arrête après les encodages en cours";
+    html = `<button class="btn ghost sm qctl-${q.mode}" id="qctl-btn" title="${tip}" aria-label="${tip}">${icon(ic)}<span>${label}</span>${icon("chevron", "qctl-chev")}</button>`;
+  }
+  el.innerHTML = `<div class="menu-wrap">${html}</div>`;
+  document.getElementById("qctl-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (q.mode === "stopped") return launchQueue();
+    if (document.querySelector("#qctl .menu")) return closeMenus();
+    openMenu(e.currentTarget, queueMenuItems(q));
+  });
 }
 // Tab title shows live progress, handy when the app sits in a background tab.
 function refreshTitle() {
@@ -416,7 +489,10 @@ async function route() {
 window.addEventListener("hashchange", route);
 
 // Simple dropdown menus (overflow actions).
-function closeMenus() { document.querySelectorAll(".menu").forEach(m => m.remove()); }
+function closeMenus() {
+  document.querySelectorAll(".menu").forEach(m => m.remove());
+  if (typeof qctlDirty !== "undefined" && qctlDirty) renderQctl();
+}
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) closeMenus(); });
 function openMenu(anchor, items) {
   closeMenus();
@@ -526,7 +602,7 @@ function selectionBar(sumHtml, btnId, n) {
     <button type="button" class="enc-toggle order-1" id="enc-toggle">${icon("sliders")}<span>${codecLabel()}<br><span class="muted">${esc(state.profile)}</span></span></button>
     <div class="spacer"></div>
     <div class="sel-sum order-2" id="sel-sum">${sumHtml}</div>
-    <button class="btn go order-3" id="${btnId}" ${n === 0 ? "disabled" : ""}>Encoder${n ? ` (${n})` : ""}</button>
+    <button class="btn go order-3" id="${btnId}" ${n === 0 ? "disabled" : ""}>Ajouter${n ? ` (${n})` : ""}</button>
   </div>`;
 }
 function bindSelectionBar() {
@@ -590,7 +666,7 @@ async function encodeIds(ids, label) {
     method: "POST",
     body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit, file_ids: ids }),
   });
-  toast(`${plural(r.count, label)} ajouté${r.count > 1 ? "s" : ""} à la file`);
+  toast(addedMsg(`${plural(r.count, label)} ajouté${r.count > 1 ? "s" : ""}`));
   fetchJobs();
   return r;
 }
@@ -916,7 +992,7 @@ function updateMovieSum() {
   if (el) el.innerHTML = selSummary(sel.length, gain, "film", sel.map(m => m.id));
   refreshSelEstimate(sel.map(m => m.id));
   const btn = document.getElementById("m-encode");
-  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Encoder${sel.length ? ` (${sel.length})` : ""}`; }
+  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Ajouter${sel.length ? ` (${sel.length})` : ""}`; }
 }
 async function encodeMovies() {
   const ids = [...state.selMovies];
@@ -991,7 +1067,7 @@ function renderSeries() {
         <td class="cell-file">${esc(s.series_title || s.series_slug)} ${s.content_type === "animation" ? typeChip(s.content_type, s.is_anime, "Série") : ""}</td>
         <td><div class="chips-line">${progressChips(s)}</div></td>
         <td class="num col-sec">${fmtBytes(s.size_bytes)}</td>
-        <td>${gainBar(s.est_gain_bytes, maxGain)}</td>
+        <td>${s.est_gain_bytes ? gainBar(s.est_gain_bytes, maxGain) : ""}</td>
         <td class="num"><span class="muted">${icon("chevron")}</span></td>
       </tr>`).join("");
     list = `<div class="panel flush"><div class="table-wrap"><table>
@@ -1066,20 +1142,20 @@ function updateSeriesListSum() {
   }
   refreshSelEstimate(slugs, { series_slugs: slugs });
   const btn = document.getElementById("sl-encode");
-  if (btn) { btn.disabled = n === 0; btn.textContent = `Encoder${n ? ` (${n})` : ""}`; }
+  if (btn) { btn.disabled = n === 0; btn.textContent = `Ajouter${n ? ` (${n})` : ""}`; }
 }
 async function encodeSelectedSeries() {
   const sel = state.series.filter(s => state.selSeries.has(s.series_slug));
   const n = sel.reduce((a, s) => a + (s.n_candidates || 0), 0);
   if (!n) return;
-  if (!confirm(`Encoder ${plural(n, "épisode")} de ${plural(sel.length, "série")} (${codecLabel()}, ${state.profile}) ?`)) return;
+  if (!confirm(`Ajouter à la file ${plural(n, "épisode")} de ${plural(sel.length, "série")} (${codecLabel()}, ${state.profile}) ?`)) return;
   try {
     const r = await api("/api/jobs/batch", {
       method: "POST",
       body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit,
                              series_slugs: sel.map(s => s.series_slug) }),
     });
-    toast(`${plural(r.count, "épisode ajouté", "épisodes ajoutés")} à la file`);
+    toast(addedMsg(`${plural(r.count, "épisode ajouté", "épisodes ajoutés")}`));
     state.selSeries.clear();
     fetchJobs();
     await loadSeries();
@@ -1206,7 +1282,7 @@ function updateSeriesSum() {
   if (el) el.innerHTML = selSummary(sel.length, gain, "épisode", sel.map(e => e.id));
   refreshSelEstimate(sel.map(e => e.id));
   const btn = document.getElementById("s-encode");
-  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Encoder${sel.length ? ` (${sel.length})` : ""}`; }
+  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Ajouter${sel.length ? ` (${sel.length})` : ""}`; }
 }
 async function encodeSeriesSelection() {
   const ids = [...state.selEpisodes];
@@ -1658,7 +1734,7 @@ async function mapEncodeIds(ids, label) {
         eight_bit: state.eight_bit, file_ids: ids,
       }),
     });
-    toast(`${label} ajouté(s) à la file d'attente`);
+    toast(addedMsg(`${label} ajouté(s)`));
     fetchJobs();
   } catch (e) { toast(e.message, true); }
 }
@@ -1693,7 +1769,7 @@ function mapRenderGroupDetail(el, sel) {
     ${row("Gain estimé total", `<span style="color:var(--good)">−${fmtBytes(gainTotal)}</span>`)}
     ${candidates.length ? `
       <button class="btn" id="map-encode-group" style="margin-top:12px;width:100%">
-        Encoder ${candidates.length} fichier(s) (${codecLabel})
+        Ajouter ${candidates.length} fichier(s) à la file (${codecLabel})
       </button>`
       : `<div class="muted" style="margin-top:12px">Aucun candidat à encoder dans cette sélection.</div>`}`;
   const btn = document.getElementById("map-encode-group");
@@ -1720,7 +1796,7 @@ function mapRenderFileDetail(el, f) {
     ${f.root ? row("Scan", esc(f.root)) : ""}
     ${f.category === "candidate" && f.id != null ? `
       <button class="btn" id="map-encode" style="margin-top:12px;width:100%">
-        Encoder (${state.codec}${state.eight_bit ? " 8-bit" : ""} · ${esc(state.profile)})
+        Ajouter à la file (${state.codec}${state.eight_bit ? " 8-bit" : ""} · ${esc(state.profile)})
       </button>` : ""}
     ${f.series_title ? `
       <button class="btn ghost sm" id="map-sel-series" style="margin-top:8px;width:100%">
@@ -1963,13 +2039,14 @@ function renderQueue() {
       <div class="actions">
         ${nAwaiting ? `<button class="btn good" id="q-confirm-all">${icon("check")}Tout valider (${nAwaiting})</button>` : ""}
         ${paused || stopped
-          ? `<button class="btn ghost" id="q-resume-all">${icon("play")}Reprendre</button>`
+          ? `<button class="btn ${paused ? "ghost" : "good"}" id="q-resume-all" ${!paused && !nLive && !nQueued ? "disabled" : ""}>${icon("play")}${paused ? "Reprendre" : nLive ? "Relancer" : `Lancer la file${nQueued ? ` (${nQueued})` : ""}`}</button>`
           : `<button class="btn ghost" id="q-pause-all" ${nStoppable === 0 ? "disabled" : ""}>${icon("pause")}Pause</button>`}
         <div class="menu-wrap"><button class="btn ghost icon" id="q-more" aria-label="Plus d'actions" title="Plus d'actions">${icon("more")}</button></div>
       </div>
     </div>
     ${paused ? `<div class="banner">${icon("pause")}File en pause : encodages figés, aucun ne démarre.</div>` : ""}
-    ${stopped ? `<div class="banner">${icon("stop")}File arrêtée : ${nLive ? `${plural(nLive, "traitement en cours se termine", "traitements en cours se terminent")}, ` : ""}aucun nouveau ne démarre.</div>` : ""}
+    ${stopped && nLive ? `<div class="banner">${icon("stop")}Arrêt en cours : ${plural(nLive, "traitement se termine", "traitements se terminent")}, aucun nouveau ne démarre.</div>` : ""}
+    ${stopped && !nLive && nQueued ? `<div class="banner">${icon("stop")}File arrêtée : ${plural(nQueued, "fichier attend", "fichiers attendent")}. « Lancer la file » quand tu veux.</div>` : ""}
     ${jobs.length ? `<div class="qsummary">
       <div class="qstat accent"><div class="k">En cours</div><div class="v">${nRunning}</div></div>
       <div class="qstat"><div class="k">Reste${nQueued ? ` · ${nQueued} en attente` : ""}</div><div class="v">${qe && qe.finish_in_s > 0 ? fmtEst(sinceJobs(qe.finish_in_s), qe.approx) : "—"}</div>${qe && qe.finish_in_s > 0 ? `<div class="sub">${qe.held ? "file arrêtée" : `fin vers ${fmtAt(sinceJobs(qe.finish_in_s))}`}</div>` : ""}</div>
@@ -1979,7 +2056,7 @@ function renderQueue() {
 
   if (jobs.length === 0) {
     app.innerHTML = header + emptyState("queue", "File vide",
-      "Sélectionne des films ou des épisodes puis « Encoder ».", { href: href("movies"), label: "Voir les films" });
+      "Sélectionne des films ou des épisodes puis « Ajouter ».", { href: href("movies"), label: "Voir les films" });
   } else {
     // Group episodes of the same series+season under a foldable header; movies and
     // lone episodes render as standalone cards. Order follows the newest-first list.
@@ -2013,7 +2090,7 @@ function renderQueue() {
   };
   onClick("q-confirm-all", confirmAllJobs);
   onClick("q-pause-all", () => bulk("/api/jobs/pause-all", "File en pause"));
-  onClick("q-resume-all", () => bulk("/api/jobs/resume-all", "File relancée"));
+  onClick("q-resume-all", launchQueue);
   onClick("q-more", (e) => openMenu(e.currentTarget, [
     { icon: "fold", label: allSeriesCollapsed ? "Déplier les séries" : "Replier les séries", disabled: groupKeys.length === 0,
       run: () => {

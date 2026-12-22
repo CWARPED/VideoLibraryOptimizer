@@ -52,6 +52,9 @@ class Settings(BaseSettings):
 
     # Encoding throughput / output naming.
     max_parallel_encodes: int = 2  # one 1080p encode under-uses a 16c/32t CPU
+    # The queue only runs when the user starts it ("Lancer la file"): adding
+    # files never starts an encode, and the queue stops by itself once empty.
+    queue_manual_start: bool = True
     filename_tag: str = ""  # appended to the output filename stem, e.g. " x265"
     rewrite_codec_tags: bool = False  # replace codec tokens in name/title (x264->x265…)
 

@@ -86,6 +86,7 @@ async def _audio_end_full(_bin, _path):
 
 def _build(tmp_path: Path, db, runner, *, decode=_decode_ok, audio_end=_audio_end_full, n_subs_out=1):
     settings = Settings(
+        queue_manual_start=False,
         db_path=tmp_path / "x.db",
         work_dir=tmp_path / "work",
         disk_space_margin_bytes=0,

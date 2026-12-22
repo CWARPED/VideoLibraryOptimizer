@@ -638,7 +638,8 @@ class JobManager:
 
     def is_stopped(self) -> bool:
         """Queue stopped: running work finishes, nothing new starts (persisted)."""
-        return bool(self._cfg_repo.get("queue_stopped", False))
+        default = bool(self._settings.queue_manual_start)
+        return bool(self._cfg_repo.get("queue_stopped", default))
 
     def stop_after_current(self) -> None:
         """Let the running copies/encodes/validations finish, start nothing new.
@@ -652,8 +653,12 @@ class JobManager:
 
     def pause_all(self) -> int:
         """Pause the whole queue: suspend running encodes AND hold all future jobs
-        (no new copy/encode starts until resumed). Returns how many were suspended."""
+        (no new copy/encode starts until resumed). Returns how many were suspended.
+
+        Also marks the queue stopped (persisted): frozen encodes can't survive a
+        restart, so after one the queue waits instead of starting by itself."""
         self._paused = True
+        self._cfg_repo.set("queue_stopped", True)
         n = 0
         for job in self._jobs.list(state=JobState.ENCODING):
             try:
@@ -712,7 +717,19 @@ class JobManager:
             self._wake.clear()
             if self._fill_pools():  # a slot may have freed while filling -> refill
                 continue
+            self._stop_when_drained()
             await self._wake.wait()
+
+    def _stop_when_drained(self) -> None:
+        """Manual queue: once nothing is left to copy/encode, stop the queue so
+        files added later wait for "Lancer la file"."""
+        if not self._settings.queue_manual_start or self.is_stopped() or self._paused:
+            return
+        if self._copying or self._encoding or self._pending_jobs():
+            return
+        self._cfg_repo.set("queue_stopped", True)
+        logger.info("queue: nothing left to encode, queue stopped")
+        self._broadcast_queue()
 
     def _fill_pools(self) -> bool:
         """Start as much work as capacity/disk allow. True if anything started."""

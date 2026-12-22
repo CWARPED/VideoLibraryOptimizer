@@ -641,3 +641,17 @@ body.locked > :not(.login):not(#toast) { visibility: hidden; }
 .login-err { color: var(--bad); min-height: 1.2em; font-size: 13.5px; }
 .mcard.nav3 { grid-template-columns: auto 1fr auto; align-items: center; }
 .mcard.nav3 .mc-foot { grid-column: 1 / -1; }
+
+/* ---------- queue control in the top bar ------------------------------- */
+.qctl .btn { gap: 6px; white-space: nowrap; }
+.qctl .btn svg { width: 15px; height: 15px; }
+.qctl .qctl-n { background: rgba(0, 0, 0, .18); border-radius: 999px; padding: 1px 7px; font-size: 12px; }
+.qctl .qctl-chev { transform: rotate(90deg); width: 12px !important; height: 12px !important; opacity: .7; }
+.qctl .qctl-running { color: var(--accent); border-color: rgba(107, 155, 255, .45); }
+.qctl .qctl-running svg:first-child { animation: qpulse 1.6s ease-in-out infinite; }
+.qctl .qctl-paused { color: var(--warn); border-color: rgba(245, 184, 61, .45); }
+.qctl .qctl-finishing { color: var(--muted); }
+.qctl .menu { right: 0; left: auto; }
+@keyframes qpulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .qctl .qctl-running svg:first-child { animation: none; } }
+@media (max-width: 400px) { .qctl .qctl-n { display: none; } .qctl .btn { padding: 6px 10px; } }
