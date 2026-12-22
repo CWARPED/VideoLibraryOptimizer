@@ -655,3 +655,15 @@ body.locked > :not(.login):not(#toast) { visibility: hidden; }
 @keyframes qpulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .qctl .qctl-running svg:first-child { animation: none; } }
 @media (max-width: 400px) { .qctl .qctl-n { display: none; } .qctl .btn { padding: 6px 10px; } }
+
+/* phone top bar: logo only, never wider than the screen */
+.chip.est svg { width: 12px; height: 12px; }
+.topbar { max-width: 100vw; min-width: 0; }
+.top-status { min-width: 0; }
+@media (max-width: 760px) {
+  html, body { overflow-x: clip; }
+  .brand-name { display: none; }
+  .top-status { gap: 8px; }
+  .gain-total { padding-left: 8px; padding-right: 8px; }
+}
+@media (max-width: 340px) { .gain-total { display: none !important; } }

@@ -33,6 +33,7 @@ function fmtDur(s) {
   if (s == null || s < 0) return "—";
   if (s < 60) return "< 1 min";
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  if (h >= 48) return `${Math.floor(h / 24)} j ${h % 24} h`;
   return h > 0 ? `${h}h${String(m).padStart(2, "0")}` : `${m} min`;
 }
 // Wall-clock time in `inS` seconds: "21:10", "demain 05:30", "jeu. 14:00".
@@ -99,6 +100,7 @@ const ICON_PATHS = {
   broom: '<path d="M14 4 9 14M5 20l4-6 6 3-2 3z"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
 function icon(name, cls = "") {
@@ -1120,6 +1122,7 @@ function renderSeries() {
 function progressChips(x) {
   const out = [];
   if (x.n_candidates) out.push(`<span class="chip warn">${x.n_candidates} à traiter</span>`);
+  if (x.n_candidates && x.est_s) out.push(`<span class="chip est" title="Temps d'encodage estimé${x.est_approx ? " (grossier : pas encore de mesure)" : ""}">${icon("clock")}${fmtEst(x.est_s, x.est_approx)}</span>`);
   if (x.n_queued) out.push(`<span class="chip hdr">${x.n_queued} en file</span>`);
   if (x.n_done) out.push(`<span class="chip good" title="Déjà réencodés">${x.n_done} ✓</span>`);
   if (!out.length) out.push(`<span class="chip">rien à traiter</span>`);
@@ -1230,7 +1233,7 @@ function renderSeriesDetail() {
     </div>
     <div class="series-sum">
       <label class="check-line"><input type="checkbox" id="series-all" ${allSeriesSel ? "checked" : ""} ${eligAll.length ? "" : "disabled"}>
-        <span>Toute la série <span class="muted">(${plural(eligAll.length, "épisode")} à traiter)</span></span></label>
+        <span>Toute la série <span class="muted">(${plural(eligAll.length, "épisode")} à traiter${s.est_s ? ` · ${fmtEst(s.est_s, s.est_approx)}` : ""})</span></span></label>
       <span class="muted small">${plural(s.seasons.length, "saison")} · ${fmtBytes(tot("size_bytes"))}${tot("n_queued") ? ` · ${tot("n_queued")} en file` : ""}${tot("n_done") ? ` · ${tot("n_done")} ✓` : ""}</span>
       ${single ? "" : `<button class="btn ghost sm" id="seasons-toggle">${s.seasons.every(se => state.openSeasons.has(seasonKey(s, se))) ? "Tout replier" : "Tout déplier"}</button>`}
     </div>

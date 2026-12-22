@@ -59,6 +59,14 @@ def _annotate_queue(summary: list[dict], state, *, adjust: bool = True) -> None:
             s["est_gain_bytes"] = max(0, (s.get("est_gain_bytes") or 0) - queued_gain.get(slug, 0))
 
 
+def _est_fields(state, media, codec, profile, samples) -> dict:
+    """Encode time of ``media`` on its own ({} without codec/profile)."""
+    if not (codec and profile):
+        return {}
+    secs, approx = state.job_manager.lot_estimate(media, codec, profile, samples)
+    return {"est_s": round(secs), "est_approx": approx}
+
+
 def _parse_codec(value: str | None) -> Codec | None:
     if value is None:
         return None
@@ -203,6 +211,7 @@ async def list_series(
             by_slug[slug].append(ep)
 
     pending = pending_media_ids(state)
+    samples = state.job_manager.samples()
     summary = []
     for slug, eps in by_slug.items():
         candidates = [e for e in eps if e.score and e.score.excluded_reason is None
@@ -221,6 +230,7 @@ async def list_series(
             "top_score": max((e.score.score for e in eps if e.score), default=0),
             "n_done": sum(1 for e in eps if e.reencoded_at is not None),
             "size_bytes": sum(e.size_bytes for e in eps),
+            **_est_fields(state, candidates, cd, profile, samples),
             "content_type": "animation" if is_animation else "live_action",
             "is_anime": is_anime,
         })
@@ -279,12 +289,17 @@ async def get_series(
     _rescore(state, episodes, _parse_codec(codec), profile)
 
     pending = pending_media_ids(state)
+    cd, samples = _parse_codec(codec), state.job_manager.samples()
     seasons: dict[int, list] = {}
+    todo: dict[int, list[MediaFile]] = defaultdict(list)  # still to enqueue, per season
     for ep in episodes:
         season = ep.classification.season if ep.classification else None
+        key = season if season is not None else -1
         d = media_to_dict(ep)
         d["in_queue"] = ep.id in pending
-        seasons.setdefault(season if season is not None else -1, []).append(d)
+        seasons.setdefault(key, []).append(d)
+        if _is_candidate(d) and not d["in_queue"]:
+            todo[key].append(ep)
 
     series_title = next(
         (e.classification.series_title for e in episodes if e.classification), slug
@@ -303,7 +318,9 @@ async def get_series(
                 "n_queued": sum(1 for e in eps if e["in_queue"]),
                 "n_done": sum(1 for e in eps if e["reencoded"]),
                 "size_bytes": sum(e["size_bytes"] or 0 for e in eps),
+                **_est_fields(state, todo[season], cd, profile, samples),
             }
             for season, eps in sorted(seasons.items())
         ],
+        **_est_fields(state, [m for ms in todo.values() for m in ms], cd, profile, samples),
     }

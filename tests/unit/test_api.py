@@ -500,4 +500,19 @@ def test_encode_whole_series_skips_queued_and_ineligible(client):
     rescored = {x["series_slug"]: x for x in
                 c.get("/api/series?codec=X265&profile=Light").json()["series"]}
     assert rescored["alpha"]["n_queued"] == 2  # (rescoring may revive the excluded one)
-    assert rescored["beta"]["est_gain_bytes"] == 0
+    assert rescored["beta"]["est_gain_bytes"] == 0 and rescored["beta"]["est_s"] == 0
+
+
+def test_series_carry_time_estimates(client):
+    c, state = client
+    for ep in (1, 2, 3):
+        _add_episode(state, "Gamma", 1, ep)
+    _add_episode(state, "Gamma", 2, 1)
+    d = c.get("/api/series/gamma?codec=X265&profile=Light").json()
+    s1, s2 = d["seasons"]
+    assert s1["est_s"] > s2["est_s"] > 0 and s1["est_approx"] is True
+    assert d["est_s"] >= s1["est_s"]
+    listing = {x["series_slug"]: x for x in
+               c.get("/api/series?codec=X265&profile=Light").json()["series"]}
+    assert listing["gamma"]["est_s"] == d["est_s"]
+    assert "est_s" not in c.get("/api/series/gamma").json()["seasons"][0]

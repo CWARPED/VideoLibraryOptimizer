@@ -76,6 +76,8 @@ class JobManager:
         self._act_from: dict[int, float | None] = {}
         self._conc: dict[int, list[float]] = {}
         self._model_s: dict[int, float] = {}
+        self._rate_cache_owner: object = None
+        self._rate_cache: dict[tuple, est.Rate] = {}
         self._scan = scan_repo
         self._cfg_repo = settings_repo
         self._bus = broadcaster
@@ -1184,8 +1186,16 @@ class JobManager:
             return 0.0, True
         p = mf.probe
         ct = mf.classification.content_type if mf.classification else "live_action"
-        rate = est.pick_rate(samples, codec=codec, profile=profile, preset=preset,
-                             content_type=ct, height=p.height, parallel=parallel)
+        # Same kind of encode -> same rate: cache it per sample list (a series
+        # list estimates thousands of episodes in one request).
+        if self._rate_cache_owner is not samples:
+            self._rate_cache_owner, self._rate_cache = samples, {}
+        key = (codec, profile, preset, ct, est.height_bucket(p.height), parallel)
+        rate = self._rate_cache.get(key)
+        if rate is None:
+            rate = est.pick_rate(samples, codec=codec, profile=profile, preset=preset,
+                                 content_type=ct, height=p.height, parallel=parallel)
+            self._rate_cache[key] = rate
         units = est.work_units(p.width, p.height, p.fps, p.duration_s)
         return est.file_seconds(units, rate), rate.approx
 
@@ -1239,6 +1249,26 @@ class JobManager:
             "held": self._paused or self.is_stopped(),
             "jobs": jobs,
         }
+
+    def samples(self) -> list[est.Sample]:
+        return self._stats.all()
+
+    def lot_estimate(self, media: Sequence[MediaFile], codec: Codec, profile_name: str,
+                     samples: list[est.Sample] | None = None) -> tuple[float, bool]:
+        """(seconds, approx) to encode ``media`` on its own (a season, a series)."""
+        profile = self._cfg_repo.get_profile(profile_name)
+        if profile is None or not media:
+            return 0.0, False
+        _, preset = resolve_encode_params(profile, codec)
+        samples = self._stats.all() if samples is None else samples
+        par = max(1, min(self._max_parallel(), len(media)))
+        times, approx = [], False
+        for mf in media:
+            s, ap = self._file_estimate(mf, codec.value, profile_name, str(preset), samples, par)
+            times.append(s)
+            approx = approx or ap
+        _, ends = est.schedule([], times, par)
+        return max(ends, default=0.0), approx
 
     def estimate_selection(self, media: Sequence[MediaFile], codec: Codec,
                            profile_name: str) -> dict:
