@@ -8,12 +8,12 @@ async function api(path, opts) {
   });
   if (res.status === 401 && !path.startsWith("/api/auth/")) {
     showLogin();
-    throw new Error("Connexion requise");
+    throw new Error(t("Connexion requise"));
   }
   if (!res.ok) {
     let detail = res.statusText;
     try { detail = (await res.json()).detail || detail; } catch (_) {}
-    throw new Error(detail);
+    throw new Error(t(detail));
   }
   return res.status === 204 ? null : res.json();
 }
@@ -21,9 +21,9 @@ async function api(path, opts) {
 const GB = 1e9;
 function fmtBytes(b) {
   if (b == null) return "—";
-  if (b >= GB) return (b / GB).toFixed(2) + " Go";
-  if (b >= 1e6) return (b / 1e6).toFixed(0) + " Mo";
-  return (b / 1e3).toFixed(0) + " Ko";
+  if (b >= GB) return (b / GB).toFixed(2) + " " + t("Go");
+  if (b >= 1e6) return (b / 1e6).toFixed(0) + " " + t("Mo");
+  return (b / 1e3).toFixed(0) + " " + t("Ko");
 }
 function fmtBitrate(bps) {
   if (!bps) return "—";
@@ -31,25 +31,25 @@ function fmtBitrate(bps) {
 }
 function fmtDur(s) {
   if (s == null || s < 0) return "—";
-  if (s < 60) return "< 1 min";
+  if (s < 60) return t("< 1 min");
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  if (h >= 48) return `${Math.floor(h / 24)} j ${h % 24} h`;
-  return h > 0 ? `${h}h${String(m).padStart(2, "0")}` : `${m} min`;
+  if (h >= 48) return t("{d} j {h} h", { d: Math.floor(h / 24), h: h % 24 });
+  return h > 0 ? `${h}h${String(m).padStart(2, "0")}` : t("{m} min", { m });
 }
 // Wall-clock time in `inS` seconds: "21:10", "demain 05:30", "jeu. 14:00".
 function fmtAt(inS) {
   const d = new Date(Date.now() + Math.max(0, inS) * 1000), now = new Date();
-  const hm = d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  const hm = d.toLocaleTimeString(I18N.locale, { hour: "2-digit", minute: "2-digit" });
   const days = Math.round((new Date(d.toDateString()) - new Date(now.toDateString())) / 864e5);
   if (days <= 0) return hm;
-  if (days === 1) return "demain " + hm;
-  return d.toLocaleDateString("fr-FR", { weekday: "short" }) + " " + hm;
+  if (days === 1) return t("demain {hm}", { hm });
+  return d.toLocaleDateString(I18N.locale, { weekday: "short" }) + " " + hm;
 }
 // Queue estimates are relative to when /api/jobs answered.
 function sinceJobs(inS) { return inS - (Date.now() - (state.jobsAt || Date.now())) / 1000; }
 // "≈ 6h40" / "~ 6h40" (rough) / "< 1 min".
 function fmtEst(sec, approx) {
-  return sec < 60 ? "< 1 min" : `${approx ? "~" : "≈"} ${fmtDur(sec)}`;
+  return sec < 60 ? t("< 1 min") : `${approx ? "~" : "≈"} ${fmtDur(sec)}`;
 }
 function fmtRes(w, h) { return w && h ? `${w}×${h}` : "—"; }
 // Short resolution label for compact cards (2160p / 1080p / 720p...).
@@ -175,8 +175,8 @@ function connectWS() {
 }
 function setConn(on) {
   document.getElementById("ws-dot").className = "dot " + (on ? "online" : "offline");
-  document.getElementById("ws-label").textContent = on ? "connecté" : "hors ligne";
-  document.getElementById("conn").title = on ? "Connecté au serveur" : "Serveur injoignable — reconnexion…";
+  document.getElementById("ws-label").textContent = on ? t("connecté") : t("hors ligne");
+  document.getElementById("conn").title = on ? t("Connecté au serveur") : t("Serveur injoignable — reconnexion…");
 }
 // Re-render the queue at most ~4x/s: progress messages arrive per job and per
 // second; a full re-render each time makes buttons flicker on slow phones.
@@ -216,7 +216,7 @@ function handleWS(m) {
       state.mapLoaded = false; // the map refetches on next visit
       if (state.view === "map") renderMap();
       reloadLibrary();
-      toast(`Scan terminé — ${m.root || ""}`);
+      toast(t("Scan terminé — {root}", { root: m.root || "" }));
       break;
     case "job_progress":
       patchJob(m.job_id, { progress: m.progress, speed: m.speed, eta_s: m.eta_s, state: m.state });
@@ -274,8 +274,8 @@ function setStats(totalGain, count) {
   if (!el) return;
   if (!count) { el.classList.add("hidden"); return; }
   el.classList.remove("hidden");
-  el.innerHTML = `${icon("disk")}<span>${fmtBytes(totalGain)}</span><span class="gt-long">économisés · ${plural(count, "réencodage")}</span>`;
-  el.title = `${fmtBytes(totalGain)} économisés grâce à ${plural(count, "réencodage")} validé${count > 1 ? "s" : ""}`;
+  el.innerHTML = `${icon("disk")}<span>${fmtBytes(totalGain)}</span><span class="gt-long">${tn(count, "économisés · {n} réencodage", "économisés · {n} réencodages")}</span>`;
+  el.title = tn(count, "{size} économisés grâce à {n} réencodage validé", "{size} économisés grâce à {n} réencodages validés", { size: fmtBytes(totalGain) });
 }
 async function loadStats() {
   try {
@@ -309,7 +309,7 @@ function renderSysmon(d) {
   el.title =
     `CPU ${cpu ?? "—"}%` +
     (mem != null ? ` · RAM ${mem}% (${fmtBytes(d.mem_used_bytes)} / ${fmtBytes(d.mem_total_bytes)})` : "") +
-    (temp != null ? ` · ${temp}°C (${d.temp_source})` : " · température indisponible");
+    (temp != null ? ` · ${temp}°C (${d.temp_source})` : " · " + t("température indisponible"));
   const sheetSys = document.getElementById("sheet-sys");
   if (sheetSys) sheetSys.innerHTML = sysLine();
 }
@@ -351,13 +351,13 @@ function queueStatus() {
 // After adding files: say whether they will start or wait for "Lancer".
 function addedMsg(what) {
   return state.queueStopped || state.queuePaused
-    ? `${what} à la file · « Lancer » en haut pour démarrer` : `${what} à la file`;
+    ? t("{what} à la file · « Lancer » en haut pour démarrer", { what }) : t("{what} à la file", { what });
 }
 async function queueCmd(url, msg) {
   try { await api(url, { method: "POST" }); toast(msg); fetchJobs(); }
   catch (e) { toast(e.message, true); }
 }
-function launchQueue() { return queueCmd("/api/jobs/resume-all", "File lancée"); }
+function launchQueue() { return queueCmd("/api/jobs/resume-all", t("File lancée")); }
 // Small choice dialog: resolves with the chosen value, or null if dismissed.
 function askChoice(title, text, choices) {
   return new Promise((resolve) => {
@@ -366,7 +366,7 @@ function askChoice(title, text, choices) {
     dlg.innerHTML = `<h3>${esc(title)}</h3>${text ? `<p class="muted">${text}</p>` : ""}
       <div class="ask-btns">${choices.map((c, i) =>
         `<button class="btn ${c.cls || "ghost"}" data-i="${i}">${c.label}${c.hint ? `<small>${c.hint}</small>` : ""}</button>`).join("")}
-        <button class="btn ghost" data-i="-1">Annuler</button></div>`;
+        <button class="btn ghost" data-i="-1">${t("Annuler")}</button></div>`;
     document.body.appendChild(dlg);
     let val = null;
     dlg.addEventListener("click", (e) => {
@@ -380,14 +380,14 @@ function askChoice(title, text, choices) {
 }
 async function askStop(q) {
   const choices = [];
-  if (q.mode !== "finishing" && q.busy) choices.push({ value: "after", label: "Après les encodages en cours",
-    hint: "ils se terminent, rien de nouveau ne démarre" });
-  if (q.live) choices.push({ value: "now", cls: "bad", label: "Maintenant",
-    hint: `${plural(q.live, "encodage perdu", "encodages perdus")}, remis en file` });
+  if (q.mode !== "finishing" && q.busy) choices.push({ value: "after", label: t("Après les encodages en cours"),
+    hint: t("ils se terminent, rien de nouveau ne démarre") });
+  if (q.live) choices.push({ value: "now", cls: "bad", label: t("Maintenant"),
+    hint: tn(q.live, "{n} encodage perdu, remis en file", "{n} encodages perdus, remis en file") });
   if (!choices.length) return;
-  const v = await askChoice("Arrêter les traitements ?", "", choices);
-  if (v === "after") queueCmd("/api/jobs/stop-after-current", "Arrêt après les encodages en cours");
-  if (v === "now") queueCmd("/api/jobs/stop-now", "File arrêtée, encodages remis en attente");
+  const v = await askChoice(t("Arrêter les traitements ?"), "", choices);
+  if (v === "after") queueCmd("/api/jobs/stop-after-current", t("Arrêt après les encodages en cours"));
+  if (v === "now") queueCmd("/api/jobs/stop-now", t("File arrêtée, encodages remis en attente"));
 }
 let qctlLast = "";
 function renderQctl() {
@@ -396,17 +396,17 @@ function renderQctl() {
   const q = queueStatus();
   if (q.mode === "idle" || (q.mode === "stopped" && !q.waiting)) { el.classList.add("hidden"); el.innerHTML = ""; qctlLast = ""; return; }
   el.classList.remove("hidden");
-  const pct = q.pct != null ? `<span class="qctl-pct" title="Encodage en cours">${q.pct} %</span>` : "";
-  const stopBtn = `<button class="btn bad sm icon" data-q="stop" title="Arrêter les traitements…" aria-label="Arrêter les traitements">${icon("stop")}</button>`;
+  const pct = q.pct != null ? `<span class="qctl-pct" title="${t("Encodage en cours")}">${t("{pct} %", { pct: q.pct })}</span>` : "";
+  const stopBtn = `<button class="btn bad sm icon" data-q="stop" title="${t("Arrêter les traitements…")}" aria-label="${t("Arrêter les traitements")}">${icon("stop")}</button>`;
   let html;
   if (q.mode === "stopped") {
-    html = `<button class="btn good sm" data-q="launch" title="Lancer la file (${plural(q.waiting, "fichier")} en attente)">${icon("play")}<span>Lancer</span><span class="qctl-n">${q.waiting}</span></button>`;
+    html = `<button class="btn good sm" data-q="launch" title="${tn(q.waiting, "Lancer la file ({n} fichier en attente)", "Lancer la file ({n} fichiers en attente)")}">${icon("play")}<span>${t("Lancer")}</span><span class="qctl-n">${q.waiting}</span></button>`;
   } else if (q.mode === "running") {
-    html = `${pct}<button class="btn ghost sm icon" data-q="pause" ${q.enc ? "" : "disabled"} title="Pause" aria-label="Pause">${icon("pause")}</button>${stopBtn}`;
+    html = `${pct}<button class="btn ghost sm icon" data-q="pause" ${q.enc ? "" : "disabled"} title="${t("Pause")}" aria-label="${t("Pause")}">${icon("pause")}</button>${stopBtn}`;
   } else if (q.mode === "paused") {
-    html = `<span class="qctl-pct warn-txt">En pause</span><button class="btn good sm icon" data-q="launch" title="Reprendre" aria-label="Reprendre">${icon("play")}</button>${stopBtn}`;
+    html = `<span class="qctl-pct warn-txt">${t("En pause")}</span><button class="btn good sm icon" data-q="launch" title="${t("Reprendre")}" aria-label="${t("Reprendre")}">${icon("play")}</button>${stopBtn}`;
   } else {  // finishing
-    html = `<span class="qctl-pct muted" title="La file s'arrête après les encodages en cours">${pct ? `${q.pct} % · ` : ""}arrêt…</span>${q.live ? stopBtn : ""}`;
+    html = `<span class="qctl-pct muted" title="${t("La file s'arrête après les encodages en cours")}">${pct ? `${t("{pct} %", { pct: q.pct })} · ` : ""}${t("arrêt…")}</span>${q.live ? stopBtn : ""}`;
   }
   if (html === qctlLast) return;  // live % updates: no flicker, keeps focus
   qctlLast = html;
@@ -415,7 +415,7 @@ function renderQctl() {
     e.stopPropagation();
     const a = b.dataset.q;
     if (a === "launch") launchQueue();
-    else if (a === "pause") queueCmd("/api/jobs/pause-all", "File en pause");
+    else if (a === "pause") queueCmd("/api/jobs/pause-all", t("File en pause"));
     else askStop(queueStatus());
   }));
 }
@@ -425,19 +425,19 @@ function refreshTitle() {
   const wait = state.jobs.filter(j => j.state === "AWAITING_CONFIRMATION").length;
   let prefix = "";
   if (enc.length) prefix = `${Math.round(Math.min(...enc.map(j => (j.progress || 0) * 100)))}% · `;
-  else if (wait) prefix = `${wait} à valider · `;
+  else if (wait) prefix = `${t("{n} à valider", { n: wait })} · `;
   document.title = prefix + "VideoLibraryOptimizer";
 }
 
 // ---------- navigation (hash routes: #/view[/param]) ----------
 const NAV = [
-  { view: "scan", label: "Scan", icon: "scan", phone: true },
-  { view: "movies", label: "Films", icon: "film", phone: true },
-  { view: "series", label: "Séries", icon: "tv", phone: true },
-  { view: "map", label: "Carte", icon: "map" },
-  { view: "queue", label: "File d'attente", short: "File", icon: "queue", phone: true, badge: true },
-  { view: "logs", label: "Logs", icon: "logs" },
-  { view: "settings", label: "Réglages", icon: "settings" },
+  { view: "scan", label: t("Scan"), icon: "scan", phone: true },
+  { view: "movies", label: t("Films"), icon: "film", phone: true },
+  { view: "series", label: t("Séries"), icon: "tv", phone: true },
+  { view: "map", label: t("Carte"), icon: "map" },
+  { view: "queue", label: t("File d'attente"), short: t("File"), icon: "queue", phone: true, badge: true },
+  { view: "logs", label: t("Logs"), icon: "logs" },
+  { view: "settings", label: t("Réglages"), icon: "settings" },
 ];
 const VIEWS = new Set([...NAV.map(n => n.view), "preview"]);
 // Sub-pages highlight their parent tab.
@@ -454,7 +454,7 @@ function renderNav() {
   const moreActive = !NAV.find(n => n.view === navView() && n.phone);
   document.getElementById("bottomnav").innerHTML = NAV.filter(n => n.phone).map(n =>
     `<a class="bnav-item ${navView() === n.view ? "active" : ""}" href="${href(n.view)}">${icon(n.icon)}<span>${n.short || n.label}</span>${badge(n)}</a>`).join("") +
-    `<button class="bnav-item ${moreActive ? "active" : ""}" id="bnav-more" type="button">${icon("more")}<span>Plus</span></button>`;
+    `<button class="bnav-item ${moreActive ? "active" : ""}" id="bnav-more" type="button">${icon("more")}<span>${t("Plus")}</span></button>`;
   document.getElementById("bnav-more").addEventListener("click", openMoreSheet);
   refreshQueueBadge();
 }
@@ -537,11 +537,10 @@ async function loadScanRoots() {
   if (state.view === "scan") renderRecent();
 }
 async function clearCache(kind) {
-  const label = kind === "movies" ? "films" : "séries";
-  if (!confirm(`Vider le cache ${label} ?\nLes fichiers sur le disque ne sont pas touchés ; un nouveau scan régénère le cache.`)) return;
+  if (!confirm((kind === "movies" ? t("Vider le cache films ?") : t("Vider le cache séries ?")) + "\n" + t("Les fichiers sur le disque ne sont pas touchés ; un nouveau scan régénère le cache."))) return;
   try {
     const r = await api(`/api/${kind}`, { method: "DELETE" });
-    toast(`Cache ${label} vidé (${r.removed} entrée(s))`);
+    toast(kind === "movies" ? t("Cache films vidé ({n} entrée(s))", { n: r.removed }) : t("Cache séries vidé ({n} entrée(s))", { n: r.removed }));
     if (kind === "movies") { state.selMovies = new Set(); await loadMovies(); renderMovies(); }
     else { state.openSeries = null; state.selEpisodes = new Set(); await loadSeries(); renderSeries(); }
   } catch (e) { toast(e.message, true); }
@@ -585,9 +584,9 @@ function render() {
 // ---------- shared encode controls ----------
 // Position-based quality descriptor (profiles are ordered quality -> compressed).
 function profileTier(i, n) {
-  if (i === 0) return "qualité max";
-  if (i === n - 1) return "compression max";
-  return "intermédiaire";
+  if (i === 0) return t("qualité max");
+  if (i === n - 1) return t("compression max");
+  return t("intermédiaire");
 }
 function codecLabel() {
   return `${state.codec === "SVTAV1" ? "AV1" : "HEVC"} ${state.eight_bit ? "8-bit" : "10-bit"}`;
@@ -598,7 +597,7 @@ function encodeControls() {
     `<option value="${esc(p.name)}" ${p.name === state.profile ? "selected" : ""}>${esc(p.name)} — ${profileTier(i, n)}</option>`).join("");
   return `
     <label class="field">
-      <span>Codec</span>
+      <span>${t("Codec")}</span>
       <select id="sel-codec">
         <option value="X265" ${state.codec === "X265" && !state.eight_bit ? "selected" : ""}>HEVC x265 10-bit</option>
         <option value="X265-8" ${state.codec === "X265" && state.eight_bit ? "selected" : ""}>HEVC x265 8-bit</option>
@@ -607,7 +606,7 @@ function encodeControls() {
       </select>
     </label>
     <label class="field">
-      <span>Profil</span>
+      <span>${t("Profil")}</span>
       <select id="sel-profile">${opts}</select>
     </label>`;
 }
@@ -619,7 +618,7 @@ function selectionBar(sumHtml, btnId, n) {
     <button type="button" class="enc-toggle order-1" id="enc-toggle">${icon("sliders")}<span>${codecLabel()}<br><span class="muted">${esc(state.profile)}</span></span></button>
     <div class="spacer"></div>
     <div class="sel-sum order-2" id="sel-sum">${sumHtml}</div>
-    <button class="btn go order-3" id="${btnId}" ${n === 0 ? "disabled" : ""}>Ajouter${n ? ` (${n})` : ""}</button>
+    <button class="btn go order-3" id="${btnId}" ${n === 0 ? "disabled" : ""}>${t("Ajouter")}${n ? ` (${n})` : ""}</button>
   </div>`;
 }
 function bindSelectionBar() {
@@ -642,10 +641,10 @@ function bindSelectionBar() {
   p.addEventListener("change", () => { state.profile = p.value; onEncodeParamsChanged(); });
 }
 function selSummary(n, gain, unit, ids) {
-  if (!n) return `<span class="muted">Coche des ${unit}s</span>`;
+  if (!n) return `<span class="muted">${unit === "film" ? t("Coche des films") : t("Coche des épisodes")}</span>`;
   const key = selEstKey(ids || []);
   const est = selEst.key === key ? selEst.html : "";
-  return `<strong>${plural(n, unit)}</strong><span class="g">−${fmtBytes(gain)}</span> estimés<span class="sel-est" id="sel-est">${est}</span>`;
+  return `<strong>${unit === "film" ? plural(n, "film") : plural(n, "épisode")}</strong><span class="g">−${fmtBytes(gain)}</span> ${t("estimés")}<span class="sel-est" id="sel-est">${est}</span>`;
 }
 // Encode time of the selected lot, computed by the server file by file.
 const selEst = { key: "", html: "", seq: 0, timer: null };
@@ -667,9 +666,9 @@ function refreshSelEstimate(ids, body) {
       let html = "";
       if (r.count) {
         const tip = r.approx
-          ? "Estimation grossière : pas encore assez d'encodages mesurés avec ce réglage."
-          : `Temps mesuré sur tes encodages précédents (${plural(r.parallel, "encodage", "encodages")} en parallèle).`;
-        const after = r.queue_ahead ? (r.held ? " · après la file" : ` · fin vers ${fmtAt(r.finish_in_s)}`) : "";
+          ? t("Estimation grossière : pas encore assez d'encodages mesurés avec ce réglage.")
+          : tn(r.parallel, "Temps mesuré sur tes encodages précédents ({n} encodage en parallèle).", "Temps mesuré sur tes encodages précédents ({n} encodages en parallèle).");
+        const after = r.queue_ahead ? (r.held ? " · " + t("après la file") : ` · ${t("fin vers {time}", { time: fmtAt(r.finish_in_s) })}`) : "";
         html = `<span class="est ${r.approx ? "approx" : ""}" title="${esc(tip)}">${fmtEst(r.lot_s, r.approx)}</span><span class="sel-fin">${after}</span>`;
       }
       selEst.key = key; selEst.html = html;
@@ -683,7 +682,7 @@ async function encodeIds(ids, label) {
     method: "POST",
     body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit, file_ids: ids }),
   });
-  toast(addedMsg(`${plural(r.count, label)} ajouté${r.count > 1 ? "s" : ""}`));
+  toast(addedMsg(label === "film" ? tn(r.count, "{n} film ajouté", "{n} films ajoutés") : tn(r.count, "{n} épisode ajouté", "{n} épisodes ajoutés")));
   fetchJobs();
   return r;
 }
@@ -691,15 +690,15 @@ async function encodeIds(ids, label) {
 // ---------- SCAN ----------
 function renderScan() {
   app.innerHTML = `
-    <div class="page-head"><h2>Scanner la bibliothèque</h2></div>
+    <div class="page-head"><h2>${t("Scanner la bibliothèque")}</h2></div>
     <div class="panel">
-      <label class="field" style="margin-bottom:8px"><span>Dossier à analyser (sous-dossiers inclus)</span></label>
+      <label class="field" style="margin-bottom:8px"><span>${t("Dossier à analyser (sous-dossiers inclus)")}</span></label>
       <div class="scan-form">
         <input type="text" id="scan-path" placeholder="/mnt/nas/films  ·  D:\\Films  ·  \\\\nas\\media" autocomplete="off" spellcheck="false" />
-        <button class="btn" id="scan-btn">${icon("scan")}Analyser</button>
+        <button class="btn" id="scan-btn">${icon("scan")}${t("Analyser")}</button>
       </div>
       <div class="recent" id="recent"></div>
-      <label class="check-line" style="margin-top:6px"><input type="checkbox" id="scan-force" /> <span>Tout ré-analyser <span class="muted">(ignorer le cache)</span></span></label>
+      <label class="check-line" style="margin-top:6px"><input type="checkbox" id="scan-force" /> <span>${t("Tout ré-analyser")} <span class="muted">${t("(ignorer le cache)")}</span></span></label>
     </div>
     <div id="scan-prog"></div>
     <div id="excluded-panel"></div>`;
@@ -717,8 +716,8 @@ function renderRecent() {
   if (!el) return;
   const roots = (state.scanRoots || []).slice(0, 8);
   if (!roots.length) { el.innerHTML = ""; return; }
-  el.innerHTML = `<span class="muted small" style="align-self:center">Récents :</span>` + roots.map(r =>
-    `<button type="button" data-root="${esc(r.display_path)}" title="Ré-analyser ${esc(r.display_path)}">${icon("refresh", "small")} ${esc(shortPath(r.display_path))}</button>`).join("");
+  el.innerHTML = `<span class="muted small" style="align-self:center">${t("Récents :")}</span>` + roots.map(r =>
+    `<button type="button" data-root="${esc(r.display_path)}" title="${t("Ré-analyser {path}", { path: esc(r.display_path) })}">${icon("refresh", "small")} ${esc(shortPath(r.display_path))}</button>`).join("");
   el.querySelectorAll("[data-root]").forEach(b => b.addEventListener("click", () => {
     document.getElementById("scan-path").value = b.dataset.root;
     startScan(b.dataset.root);
@@ -731,7 +730,7 @@ function shortPath(p) {
 async function startScan(pathArg) {
   const input = document.getElementById("scan-path");
   const path = (pathArg || (input ? input.value : "")).trim();
-  if (!path) return toast("Indique un dossier", true);
+  if (!path) return toast(t("Indique un dossier"), true);
   localStorage.setItem("vlo-path", path);
   const force = document.getElementById("scan-force")?.checked || false;
   try {
@@ -741,11 +740,11 @@ async function startScan(pathArg) {
       done: 0, total: 0, probed: 0, cached: 0, errors: 0, current_path: "",
     };
     renderScanProgress();
-    toast("Analyse démarrée");
+    toast(t("Analyse démarrée"));
   } catch (e) { toast(e.message, true); }
 }
 async function cancelScan(id) {
-  try { await api(`/api/scan/cancel/${id}`, { method: "POST" }); toast("Annulation…"); }
+  try { await api(`/api/scan/cancel/${id}`, { method: "POST" }); toast(t("Annulation…")); }
   catch (e) { toast(e.message, true); }
 }
 function renderScanProgress() {
@@ -759,17 +758,17 @@ function renderScanProgress() {
     return `
     <div class="panel scan-card">
       <div class="sc-head">
-        <span class="chip ${s.running ? "hdr" : "good"}">${s.running ? "Analyse…" : "Terminé"}</span>
+        <span class="chip ${s.running ? "hdr" : "good"}">${s.running ? t("Analyse…") : t("Terminé")}</span>
         <strong style="font-variant-numeric:tabular-nums">${s.done || 0}/${s.total || 0}</strong>
         <span class="spacer"></span>
-        ${s.running ? `<button class="btn ghost sm" data-cancel-scan="${s.scan_id}">Annuler</button>` : ""}
+        ${s.running ? `<button class="btn ghost sm" data-cancel-scan="${s.scan_id}">${t("Annuler")}</button>` : ""}
       </div>
       <div class="sc-root">${esc(s.root || "")}</div>
       <div class="bigprogress" style="margin-top:10px"><span style="width:${pct}%"></span></div>
       <div class="sc-stats">
-        <span class="chip good">${s.probed || 0} analysés</span>
-        <span class="chip">${s.cached || 0} en cache</span>
-        ${s.errors ? `<span class="chip warn" title="Fichiers que ffprobe n'a pas pu lire">${s.errors} illisibles</span>` : ""}
+        <span class="chip good">${t("{n} analysés", { n: s.probed || 0 })}</span>
+        <span class="chip">${t("{n} en cache", { n: s.cached || 0 })}</span>
+        ${s.errors ? `<span class="chip warn" title="${t("Fichiers que ffprobe n'a pas pu lire")}">${t("{n} illisibles", { n: s.errors })}</span>` : ""}
       </div>
       ${s.running && s.current_path ? `<div class="sc-cur">${esc(s.current_path)}</div>` : ""}
     </div>`;
@@ -779,11 +778,11 @@ function renderScanProgress() {
 }
 
 const EXCL_GROUPS = [
-  { key: "reencoded", label: "Déjà réencodés", cls: "good", hint: "Traités par l'application." },
-  { key: "unreadable", label: "Illisibles", cls: "bad", hint: "Fichier corrompu ou tronqué : à remplacer." },
-  { key: "dolby_vision", label: "Dolby Vision", cls: "hdr", hint: "Exclus par défaut (réglable)." },
-  { key: "efficient", label: "Déjà efficaces", cls: "", hint: "Rien à gagner." },
-  { key: "other", label: "Autres", cls: "" },
+  { key: "reencoded", label: t("Déjà réencodés"), cls: "good", hint: t("Traités par l'application.") },
+  { key: "unreadable", label: t("Illisibles"), cls: "bad", hint: t("Fichier corrompu ou tronqué : à remplacer.") },
+  { key: "dolby_vision", label: "Dolby Vision", cls: "hdr", hint: t("Exclus par défaut (réglable).") },
+  { key: "efficient", label: t("Déjà efficaces"), cls: "", hint: t("Rien à gagner.") },
+  { key: "other", label: t("Autres"), cls: "" },
 ];
 
 async function loadExcluded() {
@@ -798,7 +797,7 @@ async function loadExcluded() {
     .map(g => ({ ...g, files: items.filter(i => i.category === g.key) }))
     .filter(g => g.files.length);
 
-  el.innerHTML = `<h3 style="margin:22px 0 10px">Fichiers ignorés <span class="muted">(${items.length})</span></h3>` +
+  el.innerHTML = `<h3 style="margin:22px 0 10px">${t("Fichiers ignorés")} <span class="muted">(${items.length})</span></h3>` +
     groups.map(g => `
       <div class="season">
         <div class="shead" data-excl="${g.key}">
@@ -824,18 +823,18 @@ async function loadExcluded() {
 
 // ---------- content type badge + manual override ----------
 function typeBadge(item) {
-  const t = item.content_type === "animation"
-    ? (item.is_anime ? { c: "hdr", l: "Anime" } : { c: "warn", l: "Animation" })
-    : { c: "", l: "Film" };
-  return `<button type="button" class="chip ${t.c} type-badge" data-type="${item.id}"
-    title="Type : ${t.l} — toucher pour corriger">${t.l}</button>`;
+  const ty = item.content_type === "animation"
+    ? (item.is_anime ? { c: "hdr", l: t("Anime") } : { c: "warn", l: t("Animation") })
+    : { c: "", l: t("Film") };
+  return `<button type="button" class="chip ${ty.c} type-badge" data-type="${item.id}"
+    title="${t("Type : {type} — toucher pour corriger", { type: ty.l })}">${ty.l}</button>`;
 }
 // Read-only type chip (e.g. for the series list, where there's no single file id).
-function typeChip(content_type, is_anime, liveLabel = "Film") {
-  const t = content_type === "animation"
-    ? (is_anime ? { c: "hdr", l: "Anime" } : { c: "warn", l: "Animation" })
+function typeChip(content_type, is_anime, liveLabel = t("Film")) {
+  const ty = content_type === "animation"
+    ? (is_anime ? { c: "hdr", l: t("Anime") } : { c: "warn", l: t("Animation") })
     : { c: "", l: liveLabel };
-  return `<span class="chip ${t.c}" title="Type : ${t.l}">${t.l}</span>`;
+  return `<span class="chip ${ty.c}" title="${t("Type : {type}", { type: ty.l })}">${ty.l}</span>`;
 }
 async function cycleContentType(id) {
   const item = state.movies.find(m => m.id === id)
@@ -868,11 +867,11 @@ function yieldOf(x) { return x.est_s > 0 && x.est_gain_bytes > 0 ? x.est_gain_by
 function fmtYield(x) {
   const y = yieldOf(x) * 3600;
   if (!y) return "—";
-  if (y >= 10 * GB) return (y / GB).toFixed(0) + " Go/h";
-  if (y >= GB / 10) return (y / GB).toFixed(1) + " Go/h";
-  return y >= 1e6 ? (y / 1e6).toFixed(0) + " Mo/h" : "<1 Mo/h";
+  if (y >= 10 * GB) return (y / GB).toFixed(0) + " " + t("Go/h");
+  if (y >= GB / 10) return (y / GB).toFixed(1) + " " + t("Go/h");
+  return y >= 1e6 ? (y / 1e6).toFixed(0) + " " + t("Mo/h") : t("<1 Mo/h");
 }
-const YIELD_TITLE = "Rendement : gain estimé par heure d'encodage";
+const YIELD_TITLE = t("Rendement : gain estimé par heure d'encodage");
 function sortVal(x, key) { return key === "yield" ? yieldOf(x) : (x[key] ?? 0); }
 function sortRows(arr, key, dir) {
   // Stable, so ties (e.g. no time estimate yet) keep the server order.
@@ -889,8 +888,8 @@ function applySort(st, key, rerender) {
 }
 // Phone: a select replaces the sortable headers.
 function sortSelect(id, st, options) {
-  return `<select class="sort-select" id="${id}" aria-label="Trier">
-    ${options.map(([k, l]) => `<option value="${k}" ${st.key === k ? "selected" : ""}>Trier : ${l}</option>`).join("")}
+  return `<select class="sort-select" id="${id}" aria-label="${t("Trier")}">
+    ${options.map(([k, l]) => `<option value="${k}" ${st.key === k ? "selected" : ""}>${t("Trier : {by}", { by: l })}</option>`).join("")}
   </select>`;
 }
 // Selection by tapping anywhere on a row/card (not only the tiny checkbox).
@@ -905,10 +904,10 @@ function bindRowToggle(selector, attr, onToggle) {
 }
 
 // ---------- MOVIES ----------
-const MOVIE_SORTS = [["yield", "rendement"], ["score", "priorité"], ["est_gain_bytes", "gain"], ["overhead_ratio", "surdébit"], ["size_bytes", "taille"], ["est_s", "temps d'encodage"]];
+const MOVIE_SORTS = [["yield", t("rendement")], ["score", t("priorité")], ["est_gain_bytes", t("gain")], ["overhead_ratio", t("surdébit")], ["size_bytes", t("taille")], ["est_s", t("temps d'encodage")]];
 // "≈ 3h20" ("~" = rough: not enough measured encodes of this kind yet).
 function estText(x) { return x.est_s ? fmtEst(x.est_s, x.est_approx) : "—"; }
-function estTitle(x) { return `Temps d'encodage estimé${x.est_approx ? " (grossier : pas encore de mesure)" : ""}`; }
+function estTitle(x) { return x.est_approx ? t("Temps d'encodage estimé (grossier : pas encore de mesure)") : t("Temps d'encodage estimé"); }
 function filteredMovies() {
   const q = state.movieQuery.trim().toLowerCase();
   const ms = sortRows(state.movies, state.movieSort.key, state.movieSort.dir);
@@ -917,8 +916,8 @@ function filteredMovies() {
 function renderMovies() {
   const all = state.movies;
   if (all.length === 0) {
-    app.innerHTML = `<div class="page-head"><h2>Films</h2></div>` +
-      emptyState("film", "Aucun film à traiter", "Lance un scan pour repérer les fichiers trop lourds.", { href: href("scan"), label: "Scanner" });
+    app.innerHTML = `<div class="page-head"><h2>${t("Films")}</h2></div>` +
+      emptyState("film", t("Aucun film à traiter"), t("Lance un scan pour repérer les fichiers trop lourds."), { href: href("scan"), label: t("Scanner") });
     return;
   }
   const ms = filteredMovies();
@@ -932,12 +931,12 @@ function renderMovies() {
     list = `<div class="cards">${ms.map(m => {
       const sel = state.selMovies.has(m.id);
       return `<div class="mcard ${sel ? "sel" : ""}" data-row>
-        <input type="checkbox" data-mid="${m.id}" ${sel ? "checked" : ""} aria-label="Sélectionner">
+        <input type="checkbox" data-mid="${m.id}" ${sel ? "checked" : ""} aria-label="${t("Sélectionner")}">
         <div>
           <div class="mc-title">${esc(movieTitle(m))}</div>
           <div class="mc-sub">${esc(m.filename)}</div>
           <div class="mc-chips">${typeBadge(m)}${codecBadge(m.vcodec)}<span class="chip">${resLabel(m.width, m.height)}</span>${hdr(m)}
-            ${m.overhead_ratio ? `<span class="chip warn" title="Débit actuel / débit cible">${m.overhead_ratio.toFixed(1)}×</span>` : ""}</div>
+            ${m.overhead_ratio ? `<span class="chip warn" title="${t("Débit actuel / débit cible")}">${m.overhead_ratio.toFixed(1)}×</span>` : ""}</div>
         </div>
         <div class="mc-foot${yieldOf(m) ? " tight" : ""}"><span class="mc-size">${fmtBytes(m.size_bytes)}${m.est_s ? ` · <span class="mc-est" title="${estTitle(m)}">${estText(m)}</span>` : ""}</span>${gainBar(m.est_gain_bytes, maxGain)}${yieldOf(m) ? `<span class="mc-yield" title="${YIELD_TITLE}">${fmtYield(m)}</span>` : ""}</div>
       </div>`;
@@ -946,14 +945,14 @@ function renderMovies() {
     const rows = ms.map(m => {
       const sel = state.selMovies.has(m.id);
       return `<tr class="${sel ? "sel" : ""}" data-row>
-        <td><input type="checkbox" data-mid="${m.id}" ${sel ? "checked" : ""} aria-label="Sélectionner"></td>
+        <td><input type="checkbox" data-mid="${m.id}" ${sel ? "checked" : ""} aria-label="${t("Sélectionner")}"></td>
         <td class="cell-file" title="${esc(m.filename)}"><strong>${esc(movieTitle(m))}</strong> ${hdr(m)}<span class="sub">${esc(m.filename)}</span></td>
         <td>${typeBadge(m)}</td>
         <td>${codecBadge(m.vcodec)}</td>
         <td title="${fmtRes(m.width, m.height)}">${resLabel(m.width, m.height)}</td>
         <td class="num col-sec">${fmtDur(m.duration_s)}</td>
         <td class="num">${fmtBytes(m.size_bytes)}</td>
-        <td class="num" title="Débit actuel : ${fmtBitrate(m.video_bitrate_bps)}">${m.overhead_ratio ? m.overhead_ratio.toFixed(1) + "×" : "—"}</td>
+        <td class="num" title="${t("Débit actuel : {rate}", { rate: fmtBitrate(m.video_bitrate_bps) })}">${m.overhead_ratio ? m.overhead_ratio.toFixed(1) + "×" : "—"}</td>
         <td>${gainBar(m.est_gain_bytes, maxGain)}</td>
         <td class="num" style="white-space:nowrap" title="${estTitle(m)}">${estText(m)}</td>
         <td class="num yield" title="${YIELD_TITLE}">${fmtYield(m)}</td>
@@ -961,13 +960,13 @@ function renderMovies() {
     }).join("");
     list = `<div class="panel flush"><div class="table-wrap"><table class="movies">
         <thead><tr>
-          <th style="width:40px"><input type="checkbox" id="m-all" ${allSel ? "checked" : ""} aria-label="Tout sélectionner"></th>
-          <th>Film</th><th>Type</th><th>Codec</th><th>Image</th><th class="num col-sec">Durée</th>
-          <th class="num sortable" data-msort="size_bytes">Taille${ar("size_bytes")}</th>
-          <th class="num sortable" data-msort="overhead_ratio" title="Débit actuel / débit cible">Surdébit${ar("overhead_ratio")}</th>
-          <th class="sortable" data-msort="est_gain_bytes">Gain estimé${ar("est_gain_bytes")}</th>
-          <th class="num sortable" data-msort="est_s" title="Temps d'encodage estimé">Temps${ar("est_s")}</th>
-          <th class="num sortable" data-msort="yield" title="${YIELD_TITLE}">Rendement${ar("yield")}</th>
+          <th style="width:40px"><input type="checkbox" id="m-all" ${allSel ? "checked" : ""} aria-label="${t("Tout sélectionner")}"></th>
+          <th>${t("Film")}</th><th>${t("Type")}</th><th>${t("Codec")}</th><th>${t("Image")}</th><th class="num col-sec">${t("Durée")}</th>
+          <th class="num sortable" data-msort="size_bytes">${t("Taille")}${ar("size_bytes")}</th>
+          <th class="num sortable" data-msort="overhead_ratio" title="${t("Débit actuel / débit cible")}">${t("Surdébit")}${ar("overhead_ratio")}</th>
+          <th class="sortable" data-msort="est_gain_bytes">${t("Gain estimé")}${ar("est_gain_bytes")}</th>
+          <th class="num sortable" data-msort="est_s" title="${t("Temps d'encodage estimé")}">${t("Temps")}${ar("est_s")}</th>
+          <th class="num sortable" data-msort="yield" title="${YIELD_TITLE}">${t("Rendement")}${ar("yield")}</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table></div></div>`;
@@ -975,19 +974,19 @@ function renderMovies() {
 
   app.innerHTML = `
     <div class="page-head">
-      <h2>Films <span class="count">${all.length}</span></h2>
-      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="m-more" title="Plus d'actions" aria-label="Plus d'actions">${icon("more")}</button></div></div>
+      <h2>${t("Films")} <span class="count">${all.length}</span></h2>
+      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="m-more" title="${t("Plus d'actions")}" aria-label="${t("Plus d'actions")}">${icon("more")}</button></div></div>
     </div>
     <div class="toolbar">
-      <div class="search">${icon("scan")}<input type="search" id="m-q" placeholder="Rechercher un film" value="${esc(state.movieQuery)}" autocomplete="off"></div>
+      <div class="search">${icon("scan")}<input type="search" id="m-q" placeholder="${t("Rechercher un film")}" value="${esc(state.movieQuery)}" autocomplete="off"></div>
       ${sortSelect("m-sort", state.movieSort, MOVIE_SORTS)}
-      ${isPhone() ? `<button class="btn ghost sel-all" id="m-all-btn">${allSel ? "Aucun" : "Tout"}</button>` : ""}
+      ${isPhone() ? `<button class="btn ghost sel-all" id="m-all-btn">${allSel ? t("Aucun") : t("Tout")}</button>` : ""}
     </div>
-    ${ms.length ? list : emptyState("scan", "Aucun résultat", `Aucun film ne contient « ${state.movieQuery} ».`)}
+    ${ms.length ? list : emptyState("scan", t("Aucun résultat"), t("Aucun film ne contient « {q} ».", { q: state.movieQuery }))}
     ${selectionBar("", "m-encode", 0)}`;
 
   document.getElementById("m-more").addEventListener("click", (e) => openMenu(e.currentTarget, [
-    { icon: "trash", label: "Vider le cache films", danger: true, run: () => clearCache("movies") },
+    { icon: "trash", label: t("Vider le cache films"), danger: true, run: () => clearCache("movies") },
   ]));
   const q = document.getElementById("m-q");
   q.addEventListener("input", () => {
@@ -1026,7 +1025,7 @@ function updateMovieSum() {
   if (el) el.innerHTML = selSummary(sel.length, gain, "film", sel.map(m => m.id));
   refreshSelEstimate(sel.map(m => m.id));
   const btn = document.getElementById("m-encode");
-  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Ajouter${sel.length ? ` (${sel.length})` : ""}`; }
+  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `${t("Ajouter")}${sel.length ? ` (${sel.length})` : ""}`; }
 }
 async function encodeMovies() {
   const ids = [...state.selMovies];
@@ -1040,10 +1039,10 @@ async function encodeMovies() {
 
 // ---------- SERIES ----------
 function episodeStateBadge(e) {
-  if (e.reencoded) return `<span class="chip good" title="Déjà réencodé par l'application">✓ réencodé</span>`;
-  if (e.in_queue) return `<span class="chip hdr" title="Déjà dans la file d'attente">en file</span>`;
-  if (e.excluded_reason) return `<span class="chip" title="${esc(e.excluded_reason)}">ignoré</span>`;
-  return `<span class="chip warn">à traiter</span>`;
+  if (e.reencoded) return `<span class="chip good" title="${t("Déjà réencodé par l'application")}">✓ ${t("réencodé")}</span>`;
+  if (e.in_queue) return `<span class="chip hdr" title="${t("Déjà dans la file d'attente")}">${t("en file")}</span>`;
+  if (e.excluded_reason) return `<span class="chip" title="${esc(e.excluded_reason)}">${t("ignoré")}</span>`;
+  return `<span class="chip warn">${t("à traiter")}</span>`;
 }
 const _CODEC_LABELS = {
   hevc: "HEVC", h265: "HEVC", av1: "AV1", h264: "H.264", avc: "H.264",
@@ -1056,7 +1055,7 @@ function codecBadge(vcodec) {
   const label = _CODEC_LABELS[key] || vcodec.toUpperCase();
   // HEVC/AV1 are the efficient targets -> highlight as "good", legacy codecs neutral.
   const cls = (key === "hevc" || key === "h265" || key === "av1") ? "good" : "";
-  return `<span class="chip ${cls}" title="Codec vidéo : ${esc(label)}">${esc(label)}</span>`;
+  return `<span class="chip ${cls}" title="${t("Codec vidéo : {codec}", { codec: esc(label) })}">${esc(label)}</span>`;
 }
 function epLabel(e) {
   const sn = e.season != null ? "S" + String(e.season).padStart(2, "0") : "";
@@ -1064,13 +1063,13 @@ function epLabel(e) {
   return sn + en || "—";
 }
 
-const SERIES_SORTS = [["yield", "rendement"], ["est_gain_bytes", "gain"], ["n_candidates", "épisodes à traiter"]];
+const SERIES_SORTS = [["yield", t("rendement")], ["est_gain_bytes", t("gain")], ["n_candidates", t("épisodes à traiter")]];
 function renderSeries() {
   if (state.openSeries) return renderSeriesDetail();
   const ss = sortRows(state.series, state.seriesSort.key, state.seriesSort.dir);
   if (ss.length === 0) {
-    app.innerHTML = `<div class="page-head"><h2>Séries</h2></div>` +
-      emptyState("tv", "Aucune série détectée", "Lance un scan sur ton dossier de séries.", { href: href("scan"), label: "Scanner" });
+    app.innerHTML = `<div class="page-head"><h2>${t("Séries")}</h2></div>` +
+      emptyState("tv", t("Aucune série détectée"), t("Lance un scan sur ton dossier de séries."), { href: href("scan"), label: t("Scanner") });
     return;
   }
   // Drop selected series that vanished or have nothing left to process.
@@ -1081,7 +1080,7 @@ function renderSeries() {
   const maxGain = ss.reduce((a, s) => Math.max(a, s.est_gain_bytes || 0), 0);
   const ar = (k) => sortArrow(state.seriesSort, k);
   const cb = (s) => `<input type="checkbox" data-sslug="${esc(s.series_slug)}" ${state.selSeries.has(s.series_slug) ? "checked" : ""}
-      ${s.n_candidates ? "" : "disabled"} aria-label="Sélectionner toute la série" title="${s.n_candidates ? "Toute la série" : "Rien à traiter"}">`;
+      ${s.n_candidates ? "" : "disabled"} aria-label="${t("Sélectionner toute la série")}" title="${s.n_candidates ? t("Toute la série") : t("Rien à traiter")}">`;
   let list;
   if (isPhone()) {
     list = `<div class="cards">${ss.map(s => `
@@ -1091,14 +1090,14 @@ function renderSeries() {
           <div class="mc-title">${esc(s.series_title || s.series_slug)}</div>
           <div class="mc-chips">${progressChips(s)}</div>
         </a>
-        <a class="chev" href="${href("series", s.series_slug)}" aria-label="Ouvrir">${icon("chevron")}</a>
+        <a class="chev" href="${href("series", s.series_slug)}" aria-label="${t("Ouvrir")}">${icon("chevron")}</a>
         ${s.est_gain_bytes ? `<div class="mc-foot">${gainBar(s.est_gain_bytes, maxGain)}${yieldOf(s) ? `<span class="mc-yield" title="${YIELD_TITLE}">${fmtYield(s)}</span>` : ""}</div>` : ""}
       </div>`).join("")}</div>`;
   } else {
     const rows = ss.map(s => `
       <tr data-slug="${esc(s.series_slug)}" class="srow ${state.selSeries.has(s.series_slug) ? "sel" : ""}">
         <td style="width:40px">${cb(s)}</td>
-        <td class="cell-file">${esc(s.series_title || s.series_slug)} ${s.content_type === "animation" ? typeChip(s.content_type, s.is_anime, "Série") : ""}</td>
+        <td class="cell-file">${esc(s.series_title || s.series_slug)} ${s.content_type === "animation" ? typeChip(s.content_type, s.is_anime, t("Série")) : ""}</td>
         <td><div class="chips-line">${progressChips(s)}</div></td>
         <td class="num col-sec">${fmtBytes(s.size_bytes)}</td>
         <td>${s.est_gain_bytes ? gainBar(s.est_gain_bytes, maxGain) : ""}</td>
@@ -1106,30 +1105,30 @@ function renderSeries() {
         <td class="num"><span class="muted">${icon("chevron")}</span></td>
       </tr>`).join("");
     list = `<div class="panel flush"><div class="table-wrap"><table class="series-list">
-      <thead><tr><th></th><th>Série</th>
-      <th class="sortable" data-ssort="n_candidates">Épisodes${ar("n_candidates")}</th>
-      <th class="num col-sec sortable" data-ssort="size_bytes">Taille${ar("size_bytes")}</th>
-      <th class="sortable" data-ssort="est_gain_bytes">Gain estimé${ar("est_gain_bytes")}</th>
-      <th class="num sortable" data-ssort="yield" title="${YIELD_TITLE}">Rendement${ar("yield")}</th>
+      <thead><tr><th></th><th>${t("Série")}</th>
+      <th class="sortable" data-ssort="n_candidates">${t("Épisodes")}${ar("n_candidates")}</th>
+      <th class="num col-sec sortable" data-ssort="size_bytes">${t("Taille")}${ar("size_bytes")}</th>
+      <th class="sortable" data-ssort="est_gain_bytes">${t("Gain estimé")}${ar("est_gain_bytes")}</th>
+      <th class="num sortable" data-ssort="yield" title="${YIELD_TITLE}">${t("Rendement")}${ar("yield")}</th>
       <th style="width:40px"></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div></div>`;
   }
   app.innerHTML = `
     <div class="page-head">
-      <h2>Séries <span class="count">${ss.length}</span></h2>
-      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="s-more" title="Plus d'actions" aria-label="Plus d'actions">${icon("more")}</button></div></div>
+      <h2>${t("Séries")} <span class="count">${ss.length}</span></h2>
+      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="s-more" title="${t("Plus d'actions")}" aria-label="${t("Plus d'actions")}">${icon("more")}</button></div></div>
     </div>
     ${isPhone() ? `<div class="toolbar">${sortSelect("s-sort", state.seriesSort, SERIES_SORTS)}</div>` : ""}
     ${list}
     ${selectionBar("", "sl-encode", 0)}`;
   document.getElementById("s-more").addEventListener("click", (e) => openMenu(e.currentTarget, [
-    { icon: "check", label: "Sélectionner toutes les séries à traiter", disabled: !ss.some(s => s.n_candidates),
+    { icon: "check", label: t("Sélectionner toutes les séries à traiter"), disabled: !ss.some(s => s.n_candidates),
       run: () => { ss.forEach(s => s.n_candidates && state.selSeries.add(s.series_slug)); renderSeries(); } },
-    { icon: "x", label: "Tout désélectionner", disabled: state.selSeries.size === 0,
+    { icon: "x", label: t("Tout désélectionner"), disabled: state.selSeries.size === 0,
       run: () => { state.selSeries.clear(); renderSeries(); } },
     "-",
-    { icon: "trash", label: "Vider le cache séries", danger: true, run: () => clearCache("series") },
+    { icon: "trash", label: t("Vider le cache séries"), danger: true, run: () => clearCache("series") },
   ]));
   const sSort = document.getElementById("s-sort");
   if (sSort) sSort.addEventListener("change", (e) => { state.seriesSort = { key: e.target.value, dir: "desc" }; renderSeries(); });
@@ -1156,28 +1155,28 @@ function renderSeries() {
 // Phone season header: one line, most useful first (cut with … if too long).
 function seasonLine(x) {
   const out = [];
-  if (x.n_candidates) out.push(`<b class="warn-txt">${x.n_candidates} à faire</b>`);
-  else if (!x.n_queued) out.push(`<span class="good-txt">${x.n_done ? "✓ fait" : "rien à faire"}</span>`);
+  if (x.n_candidates) out.push(`<b class="warn-txt">${t("{n} à faire", { n: x.n_candidates })}</b>`);
+  else if (!x.n_queued) out.push(`<span class="good-txt">${x.n_done ? t("✓ fait") : t("rien à faire")}</span>`);
   if (x.n_candidates && x.est_s) out.push(`${x.est_approx ? "~" : "≈"}${fmtDurShort(x.est_s)}`);
   if (x.est_gain_bytes) out.push(`<span class="gain-val">−${fmtBytes(x.est_gain_bytes)}</span>`);
-  if (x.n_queued) out.push(`<span class="hdr-txt" title="${plural(x.n_queued, "épisode")} en file">${icon("queue")}${x.n_queued}</span>`);
+  if (x.n_queued) out.push(`<span class="hdr-txt" title="${tn(x.n_queued, "{n} épisode en file", "{n} épisodes en file")}">${icon("queue")}${x.n_queued}</span>`);
   return out.join(" · ");
 }
 // "45 min", "3h20", "12 h", "5 j"
 function fmtDurShort(s) {
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
+  if (s < 3600) return t("{m} min", { m: Math.max(1, Math.round(s / 60)) });
   const h = s / 3600;
   if (h < 10) return `${Math.floor(h)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}`;
-  if (h < 48) return `${Math.round(h)} h`;
-  return `${Math.round(h / 24)} j`;
+  if (h < 48) return t("{h} h", { h: Math.round(h) });
+  return t("{d} j", { d: Math.round(h / 24) });
 }
 function progressChips(x) {
   const out = [];
-  if (x.n_candidates) out.push(`<span class="chip warn">${x.n_candidates} à traiter</span>`);
-  if (x.n_candidates && x.est_s) out.push(`<span class="chip est" title="Temps d'encodage estimé${x.est_approx ? " (grossier : pas encore de mesure)" : ""}">${icon("clock")}${fmtEst(x.est_s, x.est_approx)}</span>`);
-  if (x.n_queued) out.push(`<span class="chip hdr">${x.n_queued} en file</span>`);
-  if (x.n_done) out.push(`<span class="chip good" title="Déjà réencodés">${x.n_done} ✓</span>`);
-  if (!out.length) out.push(`<span class="chip">rien à traiter</span>`);
+  if (x.n_candidates) out.push(`<span class="chip warn">${t("{n} à traiter", { n: x.n_candidates })}</span>`);
+  if (x.n_candidates && x.est_s) out.push(`<span class="chip est" title="${x.est_approx ? t("Temps d'encodage estimé (grossier : pas encore de mesure)") : t("Temps d'encodage estimé")}">${icon("clock")}${fmtEst(x.est_s, x.est_approx)}</span>`);
+  if (x.n_queued) out.push(`<span class="chip hdr">${t("{n} en file", { n: x.n_queued })}</span>`);
+  if (x.n_done) out.push(`<span class="chip good" title="${t("Déjà réencodés")}">${x.n_done} ✓</span>`);
+  if (!out.length) out.push(`<span class="chip">${t("rien à traiter")}</span>`);
   const total = x.n_episodes ?? (x.episodes ? x.episodes.length : null);
   if (total != null) out.push(`<span class="muted small">${plural(total, "ép.", "ép.")}</span>`);
   return out.join("");
@@ -1189,28 +1188,28 @@ function updateSeriesListSum() {
   const slugs = sel.map(s => s.series_slug);
   const el = document.getElementById("sel-sum");
   if (el) {
-    if (!sel.length) el.innerHTML = `<span class="muted">Coche des séries</span>`;
+    if (!sel.length) el.innerHTML = `<span class="muted">${t("Coche des séries")}</span>`;
     else {
       const key = selEstKey(slugs);
-      el.innerHTML = `<strong>${plural(sel.length, "série")} · ${plural(n, "épisode")}</strong><span class="g">−${fmtBytes(gain)}</span> estimés<span class="sel-est" id="sel-est">${selEst.key === key ? selEst.html : ""}</span>`;
+      el.innerHTML = `<strong>${plural(sel.length, "série")} · ${plural(n, "épisode")}</strong><span class="g">−${fmtBytes(gain)}</span> ${t("estimés")}<span class="sel-est" id="sel-est">${selEst.key === key ? selEst.html : ""}</span>`;
     }
   }
   refreshSelEstimate(slugs, { series_slugs: slugs });
   const btn = document.getElementById("sl-encode");
-  if (btn) { btn.disabled = n === 0; btn.textContent = `Ajouter${n ? ` (${n})` : ""}`; }
+  if (btn) { btn.disabled = n === 0; btn.textContent = `${t("Ajouter")}${n ? ` (${n})` : ""}`; }
 }
 async function encodeSelectedSeries() {
   const sel = state.series.filter(s => state.selSeries.has(s.series_slug));
   const n = sel.reduce((a, s) => a + (s.n_candidates || 0), 0);
   if (!n) return;
-  if (!confirm(`Ajouter à la file ${plural(n, "épisode")} de ${plural(sel.length, "série")} (${codecLabel()}, ${state.profile}) ?`)) return;
+  if (!confirm(t("Ajouter à la file {episodes} de {series} ({codec}, {profile}) ?", { episodes: plural(n, "épisode"), series: plural(sel.length, "série"), codec: codecLabel(), profile: state.profile }))) return;
   try {
     const r = await api("/api/jobs/batch", {
       method: "POST",
       body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit,
                              series_slugs: sel.map(s => s.series_slug) }),
     });
-    toast(addedMsg(`${plural(r.count, "épisode ajouté", "épisodes ajoutés")}`));
+    toast(addedMsg(tn(r.count, "{n} épisode ajouté", "{n} épisodes ajoutés")));
     state.selSeries.clear();
     fetchJobs();
     await loadSeries();
@@ -1237,7 +1236,7 @@ function renderSeriesDetail() {
       body = `<div class="cards">${se.episodes.map(e => {
         const sel = state.selEpisodes.has(e.id);
         return `<div class="mcard compact ${sel ? "sel" : ""} ${epEligible(e) ? "" : "dim"}" data-row>
-          <input type="checkbox" data-ep="${e.id}" ${sel ? "checked" : ""} ${epEligible(e) ? "" : "disabled"} aria-label="Sélectionner">
+          <input type="checkbox" data-ep="${e.id}" ${sel ? "checked" : ""} ${epEligible(e) ? "" : "disabled"} aria-label="${t("Sélectionner")}">
           <div>
             <div class="mc-title">${epLabel(e)} <span class="muted" style="font-weight:400">· ${fmtBytes(e.size_bytes)}${e.est_gain_bytes && epEligible(e) ? ` · <span class="gain-val">−${fmtBytes(e.est_gain_bytes)}</span>` : ""}</span></div>
             <div class="mc-chips">${episodeStateBadge(e)}${codecBadge(e.vcodec)}<span class="chip">${resLabel(e.width, e.height)}</span></div>
@@ -1256,8 +1255,8 @@ function renderSeriesDetail() {
           <td>${episodeStateBadge(e)}</td>
         </tr>`).join("");
       body = `<div class="table-wrap"><table>
-          <thead><tr><th></th><th>Ép.</th><th>Fichier</th><th>Vidéo</th>
-          <th class="num">Taille</th><th>Gain</th><th>État</th></tr></thead>
+          <thead><tr><th></th><th>${t("Ép.")}</th><th>${t("Fichier")}</th><th>${t("Vidéo")}</th>
+          <th class="num">${t("Taille")}</th><th>${t("Gain")}</th><th>${t("État")}</th></tr></thead>
           <tbody>${eps}</tbody></table></div>`;
     }
     const elig = se.episodes.filter(epEligible);
@@ -1267,12 +1266,12 @@ function renderSeriesDetail() {
         <div class="shead" data-season="${idx}">
           <input type="checkbox" data-season-all="${idx}" ${elig.length && nSel === elig.length ? "checked" : ""}
             ${elig.length ? "" : "disabled"} data-partial="${nSel > 0 && nSel < elig.length ? 1 : 0}"
-            aria-label="Sélectionner la saison" title="${elig.length ? `Les ${elig.length} épisodes à traiter` : "Rien à traiter"}">
+            aria-label="${t("Sélectionner la saison")}" title="${elig.length ? t("Les {n} épisodes à traiter", { n: elig.length }) : t("Rien à traiter")}">
           ${single ? "" : `<span class="chev">▾</span>`}
           ${isPhone() ? `
-          <span class="s-title">${se.season != null ? "S" + se.season : "Autres"}</span>
+          <span class="s-title">${se.season != null ? "S" + se.season : t("Autres")}</span>
           <span class="s-line">${seasonLine(se)}</span>` : `
-          <span class="s-title">${se.season != null ? "Saison " + se.season : "Autres"}</span>
+          <span class="s-title">${se.season != null ? t("Saison {n}", { n: se.season }) : t("Autres")}</span>
           <span class="muted small">${fmtBytes(se.size_bytes)}${se.est_gain_bytes ? ` · <span class="gain-val">−${fmtBytes(se.est_gain_bytes)}</span>` : ""}</span>
           <span class="s-chips">${progressChips(se)}</span>`}
         </div>
@@ -1283,14 +1282,14 @@ function renderSeriesDetail() {
   const tot = (k) => s.seasons.reduce((a, se) => a + (se[k] || 0), 0);
   app.innerHTML = `
     <div class="page-head">
-      <a class="btn ghost sm icon" href="${href("series")}" aria-label="Retour aux séries">${icon("back")}</a>
+      <a class="btn ghost sm icon" href="${href("series")}" aria-label="${t("Retour aux séries")}">${icon("back")}</a>
       <h2>${esc(s.series_title)}</h2>
     </div>
     <div class="series-sum">
       <label class="check-line"><input type="checkbox" id="series-all" ${allSeriesSel ? "checked" : ""} ${eligAll.length ? "" : "disabled"}>
-        <span>Toute la série <span class="muted">(${plural(eligAll.length, "épisode")} à traiter${s.est_s ? ` · ${fmtEst(s.est_s, s.est_approx)}` : ""})</span></span></label>
-      <span class="muted small">${plural(s.seasons.length, "saison")} · ${fmtBytes(tot("size_bytes"))}${tot("n_queued") ? ` · ${tot("n_queued")} en file` : ""}${tot("n_done") ? ` · ${tot("n_done")} ✓` : ""}</span>
-      ${single ? "" : `<button class="btn ghost sm" id="seasons-toggle">${s.seasons.every(se => state.openSeasons.has(seasonKey(s, se))) ? "Tout replier" : "Tout déplier"}</button>`}
+        <span>${t("Toute la série")} <span class="muted">(${tn(eligAll.length, "{n} épisode à traiter", "{n} épisodes à traiter")}${s.est_s ? ` · ${fmtEst(s.est_s, s.est_approx)}` : ""})</span></span></label>
+      <span class="muted small">${plural(s.seasons.length, "saison")} · ${fmtBytes(tot("size_bytes"))}${tot("n_queued") ? ` · ${t("{n} en file", { n: tot("n_queued") })}` : ""}${tot("n_done") ? ` · ${tot("n_done")} ✓` : ""}</span>
+      ${single ? "" : `<button class="btn ghost sm" id="seasons-toggle">${s.seasons.every(se => state.openSeasons.has(seasonKey(s, se))) ? t("Tout replier") : t("Tout déplier")}</button>`}
     </div>
     ${seasons}
     ${selectionBar("", "s-encode", 0)}`;
@@ -1340,7 +1339,7 @@ function updateSeriesSum() {
   if (el) el.innerHTML = selSummary(sel.length, gain, "épisode", sel.map(e => e.id));
   refreshSelEstimate(sel.map(e => e.id));
   const btn = document.getElementById("s-encode");
-  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Ajouter${sel.length ? ` (${sel.length})` : ""}`; }
+  if (btn) { btn.disabled = sel.length === 0; btn.textContent = `${t("Ajouter")}${sel.length ? ` (${sel.length})` : ""}`; }
 }
 async function encodeSeriesSelection() {
   const ids = [...state.selEpisodes];
@@ -1360,12 +1359,12 @@ const MAP_OUT_COLOR = "#34d399";            // estimated size after compression 
 const MAP_SCORE_GRADIENT = "linear-gradient(90deg,#6b9bff,#f5b83d,#f26b7f)";
 const MAP_CAT_COLORS = { efficient: "#323a4c", excluded: "#262d3b", reencoded: "#22314f" };
 const MAP_CATS = [
-  { key: "candidate", label: "Candidats", swatch: "score" },
-  { key: "efficient", label: "Déjà efficaces", swatch: MAP_CAT_COLORS.efficient },
-  { key: "excluded", label: "Exclus", swatch: MAP_CAT_COLORS.excluded },
-  { key: "reencoded", label: "Réencodés", swatch: MAP_CAT_COLORS.reencoded },
+  { key: "candidate", label: t("Candidats"), swatch: "score" },
+  { key: "efficient", label: t("Déjà efficaces"), swatch: MAP_CAT_COLORS.efficient },
+  { key: "excluded", label: t("Exclus"), swatch: MAP_CAT_COLORS.excluded },
+  { key: "reencoded", label: t("Réencodés"), swatch: MAP_CAT_COLORS.reencoded },
 ];
-const MAP_OTHER_ROOT = "Autres";
+const MAP_OTHER_ROOT = t("Autres");
 // Node-id separator: must never occur in a path (Linux roots contain "/").
 const MAP_SEP = "\u241F";
 
@@ -1398,7 +1397,7 @@ function mapSumNode(node) {
 }
 function mapBuildTree() {
   const hidden = state.mapHidden;
-  const root = { name: "Bibliothèque", id: "", dirs: new Map(), leaves: [], size: 0, gain: 0 };
+  const root = { name: t("Bibliothèque"), id: "", dirs: new Map(), leaves: [], size: 0, gain: 0 };
   for (const f of state.mapFiles) {
     const rootLabel = f.root || MAP_OTHER_ROOT;
     if (hidden.scans.has(rootLabel) || hidden.cats.has(f.category)) continue;
@@ -1717,7 +1716,7 @@ function mapBindCanvas() {
       if (ev.pointerType === "mouse") {
         const leaf = mapHitLeaf(mapToWorld(ev));
         cv.title = leaf
-          ? `${leaf.f.path}\n${fmtBytes(leaf.f.size_bytes)}${leaf.gain ? ` · gain estimé ${fmtBytes(leaf.gain)}` : ""}`
+          ? `${leaf.f.path}\n${fmtBytes(leaf.f.size_bytes)}${leaf.gain ? ` · ${t("gain estimé {size}", { size: fmtBytes(leaf.gain) })}` : ""}`
           : "";
         cv.style.cursor = leaf ? "pointer" : "default";
       }
@@ -1766,7 +1765,7 @@ function mapRenderBreadcrumb() {
   if (!el) return;
   const parts = (state.mapFocus || "").split(MAP_SEP).filter(Boolean);
   let acc = "";
-  const items = [`<a href="#" data-crumb="">Bibliothèque</a>`];
+  const items = [`<a href="#" data-crumb="">${t("Bibliothèque")}</a>`];
   parts.forEach((p, i) => {
     acc += MAP_SEP + p;
     items.push(`<a href="#" data-crumb="${esc(acc)}">${esc(i === 0 ? shortPath(p) : p)}</a>`);
@@ -1792,7 +1791,7 @@ async function mapEncodeIds(ids, label) {
         eight_bit: state.eight_bit, file_ids: ids,
       }),
     });
-    toast(addedMsg(`${label} ajouté(s)`));
+    toast(addedMsg(t("{label} ajouté(s)", { label })));
     fetchJobs();
   } catch (e) { toast(e.message, true); }
 }
@@ -1805,7 +1804,7 @@ function mapRenderDetail() {
   if (state.mapPanelCollapsed) return;
   const sel = state.mapSel;
   if (!sel) {
-    el.innerHTML = `<div class="empty" style="padding:24px 8px">Touche un fichier pour ses détails, ou le cadre d'un dossier pour tout sélectionner.</div>`;
+    el.innerHTML = `<div class="empty" style="padding:24px 8px">${t("Touche un fichier pour ses détails, ou le cadre d'un dossier pour tout sélectionner.")}</div>`;
     return;
   }
   if (sel.kind === "group") return mapRenderGroupDetail(el, sel);
@@ -1820,19 +1819,19 @@ function mapRenderGroupDetail(el, sel) {
   const codecLabel = `${state.codec}${state.eight_bit ? " 8-bit" : ""} · ${esc(state.profile)}`;
   el.innerHTML = `
     <div class="map-file-title">${esc(sel.label)}</div>
-    <div class="muted" style="margin-bottom:10px">Sélection multiple</div>
-    ${row("Fichiers", `${files.length}`)}
-    ${row("Candidats à encoder", `${candidates.length}`)}
-    ${row("Taille totale", fmtBytes(sizeTotal))}
-    ${row("Gain estimé total", `<span style="color:var(--good)">−${fmtBytes(gainTotal)}</span>`)}
+    <div class="muted" style="margin-bottom:10px">${t("Sélection multiple")}</div>
+    ${row(t("Fichiers"), `${files.length}`)}
+    ${row(t("Candidats à encoder"), `${candidates.length}`)}
+    ${row(t("Taille totale"), fmtBytes(sizeTotal))}
+    ${row(t("Gain estimé total"), `<span style="color:var(--good)">−${fmtBytes(gainTotal)}</span>`)}
     ${candidates.length ? `
       <button class="btn" id="map-encode-group" style="margin-top:12px;width:100%">
-        Ajouter ${candidates.length} fichier(s) à la file (${codecLabel})
+        ${t("Ajouter {n} fichier(s) à la file ({codec})", { n: candidates.length, codec: codecLabel })}
       </button>`
-      : `<div class="muted" style="margin-top:12px">Aucun candidat à encoder dans cette sélection.</div>`}`;
+      : `<div class="muted" style="margin-top:12px">${t("Aucun candidat à encoder dans cette sélection.")}</div>`}`;
   const btn = document.getElementById("map-encode-group");
   if (btn) btn.addEventListener("click", () =>
-    mapEncodeIds(candidates.map(f => f.id), `${candidates.length} fichier(s)`));
+    mapEncodeIds(candidates.map(f => f.id), t("{n} fichier(s)", { n: candidates.length })));
 }
 
 function mapRenderFileDetail(el, f) {
@@ -1840,28 +1839,28 @@ function mapRenderFileDetail(el, f) {
   el.innerHTML = `
     <div class="map-file-title">${esc(f.filename)}</div>
     <div class="muted" style="word-break:break-all;margin-bottom:10px">${esc(f.path)}</div>
-    ${row("Catégorie", esc(catLabel))}
-    ${f.excluded_reason ? row("Raison", esc(f.excluded_reason)) : ""}
-    ${row("Taille", fmtBytes(f.size_bytes))}
-    ${f.category === "candidate" ? row("Sortie estimée", fmtBytes(f.est_out_bytes)) : ""}
-    ${f.category === "candidate" ? row("Gain estimé", `<span style="color:var(--good)">−${fmtBytes(f.est_gain_bytes)}</span>`) : ""}
-    ${row("Score", f.score != null ? f.score.toFixed(0) : "—")}
-    ${row("Surdébit", f.overhead_ratio ? f.overhead_ratio.toFixed(1) + "×" : "—")}
-    ${row("Codec", esc(f.vcodec || "—"))}
-    ${row("Résolution", fmtRes(f.width, f.height))}
-    ${row("Durée", fmtDur(f.duration_s))}
-    ${f.is_hdr ? row("HDR", "oui") : ""}
-    ${f.root ? row("Scan", esc(f.root)) : ""}
+    ${row(t("Catégorie"), esc(catLabel))}
+    ${f.excluded_reason ? row(t("Raison"), esc(f.excluded_reason)) : ""}
+    ${row(t("Taille"), fmtBytes(f.size_bytes))}
+    ${f.category === "candidate" ? row(t("Sortie estimée"), fmtBytes(f.est_out_bytes)) : ""}
+    ${f.category === "candidate" ? row(t("Gain estimé"), `<span style="color:var(--good)">−${fmtBytes(f.est_gain_bytes)}</span>`) : ""}
+    ${row(t("Score"), f.score != null ? f.score.toFixed(0) : "—")}
+    ${row(t("Surdébit"), f.overhead_ratio ? f.overhead_ratio.toFixed(1) + "×" : "—")}
+    ${row(t("Codec"), esc(f.vcodec || "—"))}
+    ${row(t("Résolution"), fmtRes(f.width, f.height))}
+    ${row(t("Durée"), fmtDur(f.duration_s))}
+    ${f.is_hdr ? row("HDR", t("oui")) : ""}
+    ${f.root ? row(t("Scan"), esc(f.root)) : ""}
     ${f.category === "candidate" && f.id != null ? `
       <button class="btn" id="map-encode" style="margin-top:12px;width:100%">
-        Ajouter à la file (${state.codec}${state.eight_bit ? " 8-bit" : ""} · ${esc(state.profile)})
+        ${t("Ajouter à la file ({codec})", { codec: `${state.codec}${state.eight_bit ? " 8-bit" : ""} · ${esc(state.profile)}` })}
       </button>` : ""}
     ${f.series_title ? `
       <button class="btn ghost sm" id="map-sel-series" style="margin-top:8px;width:100%">
-        ⧉ Sélectionner la série « ${esc(f.series_title)} »
+        ⧉ ${t("Sélectionner la série « {title} »", { title: esc(f.series_title) })}
       </button>` : ""}`;
   const btn = document.getElementById("map-encode");
-  if (btn) btn.addEventListener("click", () => mapEncodeIds([f.id], "1 fichier"));
+  if (btn) btn.addEventListener("click", () => mapEncodeIds([f.id], t("1 fichier")));
   const sser = document.getElementById("map-sel-series");
   if (sser) sser.addEventListener("click", () => {
     mapSelectSeries(f.series_title);
@@ -1890,7 +1889,7 @@ function mapRenderFilters() {
       <span class="map-check-label" title="${esc(rt)}">${esc(rt)}</span>
       <span class="muted">${g.n} · ${fmtBytes(g.size)}</span>
     </label>`;
-  }).join("") || `<div class="muted">Aucun scan enregistré — lance un scan.</div>`;
+  }).join("") || `<div class="muted">${t("Aucun scan enregistré — lance un scan.")}</div>`;
 
   const catRows = MAP_CATS.map(c => `<label class="map-check">
       <input type="checkbox" data-map-cat="${c.key}" ${state.mapHidden.cats.has(c.key) ? "" : "checked"}>
@@ -1899,15 +1898,15 @@ function mapRenderFilters() {
     </label>`).join("");
 
   el.innerHTML = `
-    <h3 style="margin-top:0">Scans</h3>
+    <h3 style="margin-top:0">${t("Scans")}</h3>
     ${scanRows}
-    <h3>Catégories</h3>
+    <h3>${t("Catégories")}</h3>
     ${catRows}
-    <h3>Légende</h3>
+    <h3>${t("Légende")}</h3>
     <div class="map-legend">
-      <div><span class="map-swatch" style="background:${MAP_SCORE_GRADIENT}"></span> partie en L = gain (couleur = score)</div>
-      <div><span class="map-swatch" style="background:${MAP_OUT_COLOR}"></span> coin = taille estimée après compression</div>
-      <div class="muted" style="font-size:12px;margin-top:6px">Aire d'un pavé = taille du fichier. Clique un dossier pour tout sélectionner.</div>
+      <div><span class="map-swatch" style="background:${MAP_SCORE_GRADIENT}"></span> ${t("partie en L = gain (couleur = score)")}</div>
+      <div><span class="map-swatch" style="background:${MAP_OUT_COLOR}"></span> ${t("coin = taille estimée après compression")}</div>
+      <div class="muted" style="font-size:12px;margin-top:6px">${t("Aire d'un pavé = taille du fichier. Clique un dossier pour tout sélectionner.")}</div>
     </div>`;
 
   el.querySelectorAll("[data-map-scan]").forEach(cb => cb.addEventListener("change", () => {
@@ -1926,26 +1925,26 @@ function renderMap() {
   const phone = isPhone();
   app.innerHTML = `
     <div class="page-head">
-      <h2>Carte</h2>
-      <div class="actions"><button class="btn ghost sm" id="map-reload">${icon("refresh")}Recharger</button></div>
+      <h2>${t("Carte")}</h2>
+      <div class="actions"><button class="btn ghost sm" id="map-reload">${icon("refresh")}${t("Recharger")}</button></div>
     </div>
     <div class="map-layout" id="map-layout">
-      <aside class="panel map-side"><details ${phone ? "" : "open"}><summary>${icon("sliders")}Filtres et légende</summary>
+      <aside class="panel map-side"><details ${phone ? "" : "open"}><summary>${icon("sliders")}${t("Filtres et légende")}</summary>
         <div id="map-filters"></div></details></aside>
       <div class="panel map-main">
         <div class="map-toolbar">
           <div id="map-crumb" class="map-crumb"></div>
           <div class="spacer"></div>
-          <button class="btn ghost sm icon" id="map-zoom-out" aria-label="Dézoomer">−</button>
-          <button class="btn ghost sm icon" id="map-zoom-in" aria-label="Zoomer">+</button>
+          <button class="btn ghost sm icon" id="map-zoom-out" aria-label="${t("Dézoomer")}">−</button>
+          <button class="btn ghost sm icon" id="map-zoom-in" aria-label="${t("Zoomer")}">+</button>
           <button class="btn ghost sm" id="map-zoom-reset">1:1</button>
         </div>
         <div class="map-canvas-wrap"><canvas id="map-canvas"></canvas></div>
-        <div class="map-hint">${phone ? "Glisser : déplacer · pincer : zoomer · double-tap : ouvrir un dossier"
-          : "Molette : zoomer · glisser : déplacer · double-clic : ouvrir un dossier"}</div>
+        <div class="map-hint">${phone ? t("Glisser : déplacer · pincer : zoomer · double-tap : ouvrir un dossier")
+          : t("Molette : zoomer · glisser : déplacer · double-clic : ouvrir un dossier")}</div>
       </div>
       <aside class="panel map-detail" id="map-detail">
-        <button class="map-collapse" id="map-collapse" title="Replier / déplier">${state.mapPanelCollapsed ? "«" : "»"}</button>
+        <button class="map-collapse" id="map-collapse" title="${t("Replier / déplier")}">${state.mapPanelCollapsed ? "«" : "»"}</button>
         <div id="map-detail-body"></div>
       </aside>
     </div>`;
@@ -1978,7 +1977,7 @@ function renderMap() {
   mapResizeObs.observe(document.querySelector(".map-canvas-wrap"));
 
   if (!state.mapLoaded) {
-    document.getElementById("map-filters").innerHTML = `<div class="muted">Chargement…</div>`;
+    document.getElementById("map-filters").innerHTML = `<div class="muted">${t("Chargement…")}</div>`;
     loadMapData()
       .then(() => { if (state.view === "map") { mapRenderFilters(); mapRebuild(); } })
       .catch(e => toast(e.message, true));
@@ -2026,7 +2025,7 @@ function groupLiveLine(jobsArr) {
   return `<div class="job-group-live">${live.map(j => {
     const ep = parseEpisode(j.filename);
     const pct = Math.round((j.progress || 0) * 100);
-    const what = j.state === "ENCODING" ? `${pct} %${j.eta_s != null ? ` · reste ${fmtDur(j.eta_s)}` : ""}` : stateLabel(j.state);
+    const what = j.state === "ENCODING" ? `${t("{pct} %", { pct })}${j.eta_s != null ? ` · ${t("reste {time}", { time: fmtDur(j.eta_s) })}` : ""}` : stateLabel(j.state);
     const bar = ["ENCODING", "PAUSED"].includes(j.state)
       ? `<div class="progress ${j.state === "PAUSED" ? "paused" : ""}"><span style="width:${pct}%"></span></div>` : "";
     return `<div class="jgl-row"><span class="jgl-ep">${ep ? "E" + String(ep.episode).padStart(2, "0") : ""}</span>${bar}<span class="jgl-what">${esc(what)}</span></div>`;
@@ -2048,25 +2047,25 @@ function groupCard(g) {
   const ends = jobsArr.map(j => j.est && j.est.end_in_s).filter(x => x != null);
   const qe = state.queueEst;
   const endChip = ends.length && qe && !qe.held
-    ? `<span class="chip" title="Fin estimée du dernier épisode de ce bloc">fin ≈ ${fmtAt(sinceJobs(Math.max(...ends)))}</span>` : "";
+    ? `<span class="chip" title="${t("Fin estimée du dernier épisode de ce bloc")}">${t("fin ≈ {time}", { time: fmtAt(sinceJobs(Math.max(...ends))) })}</span>` : "";
   const chips = [
-    nRunning ? `<span class="chip hdr">${nRunning} en cours</span>` : "",
-    nWaiting ? `<span class="chip">${nWaiting} en attente</span>` : "",
-    nAwait ? `<span class="chip warn">${nAwait} à valider</span>` : "",
-    nStopped ? `<span class="chip warn">${nStopped} arrêté${nStopped > 1 ? "s" : ""}</span>` : "",
-    nSendQ ? `<span class="chip good">${nSendQ} validé${nSendQ > 1 ? "s" : ""} · à renvoyer</span>` : "",
-    nDone ? `<span class="chip good">${nDone} terminé${nDone > 1 ? "s" : ""}${gain ? ` · −${fmtBytes(gain)}` : ""}</span>` : "",
-    nFail ? `<span class="chip bad">${nFail} échec${nFail > 1 ? "s" : ""}</span>` : "",
+    nRunning ? `<span class="chip hdr">${t("{n} en cours", { n: nRunning })}</span>` : "",
+    nWaiting ? `<span class="chip">${t("{n} en attente", { n: nWaiting })}</span>` : "",
+    nAwait ? `<span class="chip warn">${t("{n} à valider", { n: nAwait })}</span>` : "",
+    nStopped ? `<span class="chip warn">${tn(nStopped, "{n} arrêté", "{n} arrêtés")}</span>` : "",
+    nSendQ ? `<span class="chip good">${tn(nSendQ, "{n} validé · à renvoyer", "{n} validés · à renvoyer")}</span>` : "",
+    nDone ? `<span class="chip good">${tn(nDone, "{n} terminé", "{n} terminés")}${gain ? ` · −${fmtBytes(gain)}` : ""}</span>` : "",
+    nFail ? `<span class="chip bad">${tn(nFail, "{n} échec", "{n} échecs")}</span>` : "",
     endChip,
   ].join("");
   const body = collapsed ? "" : `<div class="job-group-body">${jobsArr.map(jobCard).join("")}</div>`;
   return `<div class="job-group ${collapsed ? "collapsed" : ""} ${nRunning ? "live" : ""}">
     <div class="job-group-head" data-group="${esc(g.key)}">
       <span class="chev">▾</span>
-      <div class="job-group-title">${esc(g.series)} <span class="muted">· Saison ${g.season}</span></div>
+      <div class="job-group-title">${esc(g.series)} <span class="muted">· ${t("Saison {n}", { n: g.season })}</span></div>
       <span class="muted job-group-count">${plural(n, "épisode")}</span>
       <div class="job-group-chips">${chips}
-        ${nAwait ? `<button class="btn good sm" data-group-confirm="${esc(g.key)}">${icon("check")}Valider (${nAwait})</button>` : ""}</div>
+        ${nAwait ? `<button class="btn good sm" data-group-confirm="${esc(g.key)}">${icon("check")}${t("Valider ({n})", { n: nAwait })}</button>` : ""}</div>
       ${groupLiveLine(jobsArr)}
     </div>
     ${body}
@@ -2093,28 +2092,28 @@ function renderQueue() {
 
   const header = `
     <div class="page-head">
-      <h2>File d'attente</h2>
+      <h2>${t("File d'attente")}</h2>
       <div class="actions">
-        ${nAwaiting ? `<button class="btn good" id="q-confirm-all">${icon("check")}Tout valider (${nAwaiting})</button>` : ""}
+        ${nAwaiting ? `<button class="btn good" id="q-confirm-all">${icon("check")}${t("Tout valider ({n})", { n: nAwaiting })}</button>` : ""}
         ${paused || stopped
-          ? `<button class="btn ${paused ? "ghost" : "good"}" id="q-resume-all" ${!paused && !nLive && !nQueued ? "disabled" : ""}>${icon("play")}${paused ? "Reprendre" : nLive ? "Relancer" : `Lancer la file${nQueued ? ` (${nQueued})` : ""}`}</button>`
-          : `<button class="btn ghost" id="q-pause-all" ${nStoppable === 0 ? "disabled" : ""}>${icon("pause")}Pause</button>`}
-        <div class="menu-wrap"><button class="btn ghost icon" id="q-more" aria-label="Plus d'actions" title="Plus d'actions">${icon("more")}</button></div>
+          ? `<button class="btn ${paused ? "ghost" : "good"}" id="q-resume-all" ${!paused && !nLive && !nQueued ? "disabled" : ""}>${icon("play")}${paused ? t("Reprendre") : nLive ? t("Relancer") : `${t("Lancer la file")}${nQueued ? ` (${nQueued})` : ""}`}</button>`
+          : `<button class="btn ghost" id="q-pause-all" ${nStoppable === 0 ? "disabled" : ""}>${icon("pause")}${t("Pause")}</button>`}
+        <div class="menu-wrap"><button class="btn ghost icon" id="q-more" aria-label="${t("Plus d'actions")}" title="${t("Plus d'actions")}">${icon("more")}</button></div>
       </div>
     </div>
-    ${paused ? `<div class="banner">${icon("pause")}File en pause : encodages figés, aucun ne démarre.</div>` : ""}
-    ${stopped && nLive ? `<div class="banner">${icon("stop")}Arrêt en cours : ${plural(nLive, "traitement se termine", "traitements se terminent")}, aucun nouveau ne démarre.</div>` : ""}
-    ${stopped && !nLive && nQueued ? `<div class="banner">${icon("stop")}File arrêtée : ${plural(nQueued, "fichier attend", "fichiers attendent")}. « Lancer la file » quand tu veux.</div>` : ""}
+    ${paused ? `<div class="banner">${icon("pause")}${t("File en pause : encodages figés, aucun ne démarre.")}</div>` : ""}
+    ${stopped && nLive ? `<div class="banner">${icon("stop")}${tn(nLive, "Arrêt en cours : {n} traitement se termine, aucun nouveau ne démarre.", "Arrêt en cours : {n} traitements se terminent, aucun nouveau ne démarre.")}</div>` : ""}
+    ${stopped && !nLive && nQueued ? `<div class="banner">${icon("stop")}${tn(nQueued, "File arrêtée : {n} fichier attend. « Lancer la file » quand tu veux.", "File arrêtée : {n} fichiers attendent. « Lancer la file » quand tu veux.")}</div>` : ""}
     ${jobs.length ? `<div class="qsummary">
-      <div class="qstat accent"><div class="k">En cours</div><div class="v">${nRunning}</div></div>
-      <div class="qstat"><div class="k">Reste${nQueued ? ` · ${nQueued} en attente` : ""}</div><div class="v">${qe && qe.finish_in_s > 0 ? fmtEst(sinceJobs(qe.finish_in_s), qe.approx) : "—"}</div>${qe && qe.finish_in_s > 0 ? `<div class="sub">${qe.held ? "file arrêtée" : `fin vers ${fmtAt(sinceJobs(qe.finish_in_s))}`}</div>` : ""}</div>
-      <div class="qstat warn"><div class="k">À valider</div><div class="v">${nAwaiting}</div></div>
-      <div class="qstat good"><div class="k">Gagné</div><div class="v">${doneGain ? fmtBytes(doneGain) : "—"}</div></div>
+      <div class="qstat accent"><div class="k">${t("En cours")}</div><div class="v">${nRunning}</div></div>
+      <div class="qstat"><div class="k">${t("Reste")}${nQueued ? ` · ${t("{n} en attente", { n: nQueued })}` : ""}</div><div class="v">${qe && qe.finish_in_s > 0 ? fmtEst(sinceJobs(qe.finish_in_s), qe.approx) : "—"}</div>${qe && qe.finish_in_s > 0 ? `<div class="sub">${qe.held ? t("file arrêtée") : t("fin vers {time}", { time: fmtAt(sinceJobs(qe.finish_in_s)) })}</div>` : ""}</div>
+      <div class="qstat warn"><div class="k">${t("À valider")}</div><div class="v">${nAwaiting}</div></div>
+      <div class="qstat good"><div class="k">${t("Gagné")}</div><div class="v">${doneGain ? fmtBytes(doneGain) : "—"}</div></div>
     </div>` : ""}`;
 
   if (jobs.length === 0) {
-    app.innerHTML = header + emptyState("queue", "File vide",
-      "Sélectionne des films ou des épisodes puis « Ajouter ».", { href: href("movies"), label: "Voir les films" });
+    app.innerHTML = header + emptyState("queue", t("File vide"),
+      t("Sélectionne des films ou des épisodes puis « Ajouter »."), { href: href("movies"), label: t("Voir les films") });
   } else {
     // Group episodes of the same series+season under a foldable header; movies and
     // lone episodes render as standalone cards. Order follows the newest-first list.
@@ -2147,37 +2146,37 @@ function renderQueue() {
     catch (e) { toast(e.message, true); }
   };
   onClick("q-confirm-all", confirmAllJobs);
-  onClick("q-pause-all", () => bulk("/api/jobs/pause-all", "File en pause"));
+  onClick("q-pause-all", () => bulk("/api/jobs/pause-all", t("File en pause")));
   onClick("q-resume-all", launchQueue);
   onClick("q-more", (e) => openMenu(e.currentTarget, [
-    { icon: "fold", label: allSeriesCollapsed ? "Déplier les séries" : "Replier les séries", disabled: groupKeys.length === 0,
+    { icon: "fold", label: allSeriesCollapsed ? t("Déplier les séries") : t("Replier les séries"), disabled: groupKeys.length === 0,
       run: () => {
         if (allSeriesCollapsed) groupKeys.forEach(k => state.queueExpanded.add(k));
         else state.queueExpanded.clear();
         renderQueue();
       } },
-    { icon: "refresh", label: `Relancer les arrêtés et annulés (${nRetry})`, disabled: nRetry === 0,
+    { icon: "refresh", label: t("Relancer les arrêtés et annulés ({n})", { n: nRetry }), disabled: nRetry === 0,
       run: async () => {
-        try { const r = await api("/api/jobs/retry-all", { method: "POST" }); toast(`${plural(r.retried, "job remis", "jobs remis")} dans la file`); fetchJobs(); }
+        try { const r = await api("/api/jobs/retry-all", { method: "POST" }); toast(tn(r.retried, "{n} job remis dans la file", "{n} jobs remis dans la file")); fetchJobs(); }
         catch (e) { toast(e.message, true); }
       } },
-    { icon: "broom", label: `Retirer les terminés (${nTerminal})`, disabled: nTerminal === 0,
+    { icon: "broom", label: t("Retirer les terminés ({n})", { n: nTerminal }), disabled: nTerminal === 0,
       run: async () => {
-        try { const r = await api("/api/jobs/clear", { method: "POST" }); toast(`${r.removed} job(s) retiré(s)`); fetchJobs(); }
+        try { const r = await api("/api/jobs/clear", { method: "POST" }); toast(t("{n} job(s) retiré(s)", { n: r.removed })); fetchJobs(); }
         catch (e) { toast(e.message, true); }
       } },
     "-",
-    { icon: "stop", label: "Arrêter après les encodages en cours", disabled: paused || stopped || nStoppable === 0,
-      run: () => bulk("/api/jobs/stop-after-current", "File arrêtée : les encodages en cours vont se terminer") },
-    { icon: "stop", label: "Arrêter maintenant", disabled: nLiveEnc === 0,
+    { icon: "stop", label: t("Arrêter après les encodages en cours"), disabled: paused || stopped || nStoppable === 0,
+      run: () => bulk("/api/jobs/stop-after-current", t("File arrêtée : les encodages en cours vont se terminer")) },
+    { icon: "stop", label: t("Arrêter maintenant"), disabled: nLiveEnc === 0,
       run: () => {
-        if (!confirm(`Arrêter maintenant ? ${plural(nLiveEnc, "encodage en cours est perdu", "encodages en cours sont perdus")} mais ${nLiveEnc > 1 ? "restent" : "reste"} dans la file : « Reprendre » ${nLiveEnc > 1 ? "les relance" : "le relance"} depuis le début.`)) return;
-        bulk("/api/jobs/stop-now", "File arrêtée : encodages interrompus, remis en attente");
+        if (!confirm(tn(nLiveEnc, "Arrêter maintenant ? {n} encodage en cours est perdu mais reste dans la file : « Reprendre » le relance depuis le début.", "Arrêter maintenant ? {n} encodages en cours sont perdus mais restent dans la file : « Reprendre » les relance depuis le début."))) return;
+        bulk("/api/jobs/stop-now", t("File arrêtée : encodages interrompus, remis en attente"));
       } },
-    { icon: "x", label: `Tout annuler (${nStoppable})`, danger: true, disabled: nStoppable === 0,
+    { icon: "x", label: t("Tout annuler ({n})", { n: nStoppable }), danger: true, disabled: nStoppable === 0,
       run: () => {
-        if (!confirm(`Annuler ${plural(nStoppable, "job")} ? Ils ne seront pas encodés et la progression en cours sera perdue.`)) return;
-        bulk("/api/jobs/stop-all", "Tous les jobs annulés");
+        if (!confirm(tn(nStoppable, "Annuler {n} job ? Ils ne seront pas encodés et la progression en cours sera perdue.", "Annuler {n} jobs ? Ils ne seront pas encodés et la progression en cours sera perdue."))) return;
+        bulk("/api/jobs/stop-all", t("Tous les jobs annulés"));
       } },
   ]));
   jobs.forEach(j => {
@@ -2211,13 +2210,13 @@ async function confirmSeq(ids) {
     try { await api(`/api/jobs/${id}/confirm`, { method: "POST" }); ok++; }
     catch (_) { fail++; }
   }
-  toast(fail ? `${ok} validé(s), ${fail} en échec` : `${plural(ok, "fichier validé", "fichiers validés")} : remplacement en file`, fail > 0);
+  toast(fail ? t("{ok} validé(s), {fail} en échec", { ok, fail }) : tn(ok, "{n} fichier validé : remplacement en file", "{n} fichiers validés : remplacement en file"), fail > 0);
   fetchJobs();
 }
 async function confirmAllJobs() {
   const ids = state.jobs.filter(j => j.state === "AWAITING_CONFIRMATION").map(j => j.id);
   if (!ids.length) return;
-  if (!confirm(`Remplacer ${plural(ids.length, "original", "originaux")} par la version réencodée ?\n(Les originaux restent récupérables dans la corbeille.)`)) return;
+  if (!confirm(tn(ids.length, "Remplacer {n} original par la version réencodée ?", "Remplacer {n} originaux par la version réencodée ?") + "\n" + t("(Les originaux restent récupérables dans la corbeille.)"))) return;
   await confirmSeq(ids);
 }
 async function confirmGroup(key) {
@@ -2227,7 +2226,7 @@ async function confirmGroup(key) {
     return ep && episodeGroupKey(ep) === key;
   }).map(j => j.id);
   if (!ids.length) return;
-  if (!confirm(`Remplacer ${plural(ids.length, "épisode")} de cette saison ?`)) return;
+  if (!confirm(tn(ids.length, "Remplacer {n} épisode de cette saison ?", "Remplacer {n} épisodes de cette saison ?"))) return;
   await confirmSeq(ids);
 }
 async function deleteJob(id) {
@@ -2241,48 +2240,48 @@ function jobCard(j) {
   let body = "", actions = "";
   if (j.state === "ENCODING") {
     body = `<div class="progress"><span style="width:${pct}%"></span></div>
-      <div class="meta" style="margin-top:6px"><strong style="color:var(--text)">${pct}%</strong> · ${esc(j.speed || "—")} · reste ${fmtDur(j.eta_s)}</div>`;
-    actions = `<button class="btn ghost sm" data-act="pause">${icon("pause")}Pause</button>
-      <button class="btn bad sm" data-act="forcestop">${icon("stop")}Arrêter</button>`;
+      <div class="meta" style="margin-top:6px"><strong style="color:var(--text)">${pct}%</strong> · ${esc(j.speed || "—")} · ${t("reste {time}", { time: fmtDur(j.eta_s) })}</div>`;
+    actions = `<button class="btn ghost sm" data-act="pause">${icon("pause")}${t("Pause")}</button>
+      <button class="btn bad sm" data-act="forcestop">${icon("stop")}${t("Arrêter")}</button>`;
   } else if (j.state === "PAUSED") {
     body = `<div class="progress paused"><span style="width:${pct}%"></span></div>
-      <div class="meta" style="margin-top:6px">En pause à ${pct}%</div>`;
-    actions = `<button class="btn good sm" data-act="resume">${icon("play")}Reprendre</button>
-      <button class="btn bad sm" data-act="forcestop">${icon("stop")}Arrêter</button>`;
+      <div class="meta" style="margin-top:6px">${t("En pause à {pct}%", { pct })}</div>`;
+    actions = `<button class="btn good sm" data-act="resume">${icon("play")}${t("Reprendre")}</button>
+      <button class="btn bad sm" data-act="forcestop">${icon("stop")}${t("Arrêter")}</button>`;
   } else if (j.state === "AWAITING_CONFIRMATION") {
     body = (j.error_message ? `<div class="err-box" style="margin-bottom:8px">${esc(j.error_message)}</div>` : "")
       + validationBlock(j);
-    actions = `<a class="btn ghost sm" href="${href("preview", j.id)}">${icon("play")}Aperçu</a>
-      <button class="btn good sm" data-act="confirm">${icon("check")}Valider et remplacer</button>
-      <button class="btn bad sm" data-act="reject">Rejeter</button>`;
+    actions = `<a class="btn ghost sm" href="${href("preview", j.id)}">${icon("play")}${t("Aperçu")}</a>
+      <button class="btn good sm" data-act="confirm">${icon("check")}${t("Valider et remplacer")}</button>
+      <button class="btn bad sm" data-act="reject">${t("Rejeter")}</button>`;
   } else if (j.state === "CONFIRMED") {
     const line = state.jobs.filter(x => x.state === "CONFIRMED").sort((a, b) => a.id - b.id);
     const rank = line.findIndex(x => x.id === j.id) + 1;
     const sending = state.jobs.some(x => ["COPYING_BACK", "REPLACING"].includes(x.state));
-    body = `<div class="muted small">Validé. ${rank === 1 && !sending ? "Renvoi vers la bibliothèque imminent." : `En attente de renvoi (${rank}${rank === 1 ? "er" : "e"} dans la file).`}</div>`;
-    actions = `<button class="btn ghost sm" data-act="unconfirm">${icon("undo")}Annuler la validation</button>`;
+    body = `<div class="muted small">${t("Validé.")} ${rank === 1 && !sending ? t("Renvoi vers la bibliothèque imminent.") : (rank === 1 ? t("En attente de renvoi ({rank}er dans la file).", { rank }) : t("En attente de renvoi ({rank}e dans la file).", { rank }))}</div>`;
+    actions = `<button class="btn ghost sm" data-act="unconfirm">${icon("undo")}${t("Annuler la validation")}</button>`;
   } else if (j.state === "STOPPED") {
-    body = `<div class="muted small">Arrêté : la progression est perdue.</div>`;
-    actions = `<button class="btn good sm" data-act="retry">${icon("refresh")}Relancer</button>
-      <button class="btn ghost sm" data-act="cancel">Annuler</button>`;
+    body = `<div class="muted small">${t("Arrêté : la progression est perdue.")}</div>`;
+    actions = `<button class="btn good sm" data-act="retry">${icon("refresh")}${t("Relancer")}</button>
+      <button class="btn ghost sm" data-act="cancel">${t("Annuler")}</button>`;
   } else if (j.state === "CANCELLED") {
-    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}Relancer</button>`;
+    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Relancer")}</button>`;
   } else if (j.state === "FAILED") {
-    body = `<div class="err-box">${esc(j.error_message || "échec")}</div>`;
-    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}Réessayer</button>`;
+    body = `<div class="err-box">${esc(j.error_message || t("échec"))}</div>`;
+    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Réessayer")}</button>`;
   } else if (j.state === "DONE") {
     body = `<div class="vsum"><span class="gain">−${fmtBytes(j.gain_bytes)}</span><span class="muted">${fmtBytes(j.size_src_bytes)} → ${fmtBytes(j.size_out_bytes)}</span></div>`;
-    if (j.restorable) actions = `<button class="btn ghost sm" data-act="restore">${icon("undo")}Remettre l'original</button>`;
+    if (j.restorable) actions = `<button class="btn ghost sm" data-act="restore">${icon("undo")}${t("Remettre l'original")}</button>`;
   } else if (j.state === "RESTORED") {
-    body = `<div class="muted small">Original remis en place.</div>`;
+    body = `<div class="muted small">${t("Original remis en place.")}</div>`;
   } else if (j.state === "COPYING_BACK") {
-    body = `<div class="muted small">Copie vers le NAS puis vérification octet par octet…</div>`;
+    body = `<div class="muted small">${t("Copie vers le NAS puis vérification octet par octet…")}</div>`;
   } else if (!TERMINAL_STATES.includes(j.state) && ["QUEUED", "COPYING_IN", "READY"].includes(j.state)) {
     if (j.est) {
       const qe = state.queueEst;
-      body = `<div class="muted small">Encodage ${fmtEst(j.est.remaining_s)}${qe && !qe.held ? ` · fin vers ${fmtAt(sinceJobs(j.est.end_in_s))}` : ""}</div>`;
+      body = `<div class="muted small">${t("Encodage {time}", { time: fmtEst(j.est.remaining_s) })}${qe && !qe.held ? ` · ${t("fin vers {time}", { time: fmtAt(sinceJobs(j.est.end_in_s)) })}` : ""}</div>`;
     }
-    actions = `<button class="btn ghost sm" data-act="cancel">Annuler</button>`;
+    actions = `<button class="btn ghost sm" data-act="cancel">${t("Annuler")}</button>`;
   }
   const terminal = TERMINAL_STATES.includes(j.state);
   const cls = j.state === "AWAITING_CONFIRMATION" ? "await" : j.state === "FAILED" ? "fail" : "";
@@ -2294,7 +2293,7 @@ function jobCard(j) {
       </div>
       <div class="j-side">
         <span class="state ${j.state}">${stateLabel(j.state)}</span>
-        ${terminal ? `<button class="btn ghost sm icon" data-del="${j.id}" title="Retirer de la liste" aria-label="Retirer">${icon("x")}</button>` : ""}
+        ${terminal ? `<button class="btn ghost sm icon" data-del="${j.id}" title="${t("Retirer de la liste")}" aria-label="${t("Retirer")}">${icon("x")}</button>` : ""}
       </div>
     </div>
     ${body ? `<div class="j-body">${body}</div>` : ""}
@@ -2302,8 +2301,8 @@ function jobCard(j) {
   </div>`;
 }
 const CHECK_LABELS = {
-  readable: "Lisible", duration: "Durée", audio_tracks: "Pistes audio", subtitle_tracks: "Sous-titres",
-  size_gain: "Gain de taille", video_codec: "Codec vidéo", pixel_format: "Format de pixel", audio_complete: "Audio complet",
+  readable: t("Lisible"), duration: t("Durée"), audio_tracks: t("Pistes audio"), subtitle_tracks: t("Sous-titres"),
+  size_gain: t("Gain de taille"), video_codec: t("Codec vidéo"), pixel_format: t("Format de pixel"), audio_complete: t("Audio complet"),
 };
 function validationBlock(j) {
   let report;
@@ -2317,40 +2316,40 @@ function validationBlock(j) {
       <span class="gain">−${fmtBytes(report.gain_bytes)}</span>
       <span class="muted">${fmtBytes(report.size_src_bytes)} → ${fmtBytes(report.size_out_bytes)}</span>
       <button type="button" class="checks-toggle" data-checks>${ko.length
-        ? `<span style="color:var(--bad)">✗ ${plural(ko.length, "contrôle échoué", "contrôles échoués")}</span>`
-        : `<span style="color:var(--good)">✓</span> ${checks.length}/${checks.length} contrôles`} ${open ? "▴" : "▾"}</button>
+        ? `<span style="color:var(--bad)">✗ ${tn(ko.length, "{n} contrôle échoué", "{n} contrôles échoués")}</span>`
+        : `<span style="color:var(--good)">✓</span> ${t("{ok}/{total} contrôles", { ok: checks.length, total: checks.length })}`} ${open ? "▴" : "▾"}</button>
     </div>
     ${open ? `<div class="checks">${list}</div>` : ""}`;
 }
 function stateLabel(s) {
   return ({
-    QUEUED: "En attente", COPYING_IN: "Copie…", READY: "Prêt",
-    ENCODING: "Encodage", PAUSED: "En pause", VALIDATING: "Vérification…",
-    AWAITING_CONFIRMATION: "À valider", CONFIRMED: "Validé · à renvoyer",
-    COPYING_BACK: "Renvoi…", REPLACING: "Remplacement…", DONE: "Terminé", RESTORED: "Restauré",
-    REJECTED: "Rejeté", CANCELLED: "Annulé", FAILED: "Échec", STOPPED: "Arrêté",
+    QUEUED: t("En attente"), COPYING_IN: t("Copie…"), READY: t("Prêt"),
+    ENCODING: t("Encodage"), PAUSED: t("En pause"), VALIDATING: t("Vérification…"),
+    AWAITING_CONFIRMATION: t("À valider"), CONFIRMED: t("Validé · à renvoyer"),
+    COPYING_BACK: t("Renvoi…"), REPLACING: t("Remplacement…"), DONE: t("Terminé"), RESTORED: t("Restauré"),
+    REJECTED: t("Rejeté"), CANCELLED: t("Annulé"), FAILED: t("Échec"), STOPPED: t("Arrêté"),
   })[s] || s;
 }
 async function jobAction(id, act) {
   try {
     if (act === "forcestop") {
-      if (!confirm("Arrêter cet encodage ? La progression est perdue ; tu pourras le relancer ou l'annuler.")) return;
+      if (!confirm(t("Arrêter cet encodage ? La progression est perdue ; tu pourras le relancer ou l'annuler."))) return;
       await api(`/api/jobs/${id}/stop`, { method: "POST" });
-      toast("Encodage arrêté");
+      toast(t("Encodage arrêté"));
       fetchJobs();
       return;
     }
-    if (act === "reject" && !confirm("Rejeter ce réencodage ? L'original est conservé.")) return;
-    if (act === "restore" && !confirm("Remettre l'original à la place de la version réencodée ?")) return;
+    if (act === "reject" && !confirm(t("Rejeter ce réencodage ? L'original est conservé."))) return;
+    if (act === "restore" && !confirm(t("Remettre l'original à la place de la version réencodée ?"))) return;
     await api(`/api/jobs/${id}/${act}`, { method: "POST" });
-    if (act === "confirm") toast("Validé : le remplacement est en file");
-    if (act === "unconfirm") toast("Validation annulée");
-    if (act === "retry") toast("Remis dans la file");
-    if (act === "cancel") toast("Job annulé");
-    if (act === "restore") toast("Original remis en place");
-    if (act === "reject") toast("Réencodage rejeté, original conservé");
-    if (act === "pause") toast("Encodage en pause");
-    if (act === "resume") toast("Encodage repris");
+    if (act === "confirm") toast(t("Validé : le remplacement est en file"));
+    if (act === "unconfirm") toast(t("Validation annulée"));
+    if (act === "retry") toast(t("Remis dans la file"));
+    if (act === "cancel") toast(t("Job annulé"));
+    if (act === "restore") toast(t("Original remis en place"));
+    if (act === "reject") toast(t("Réencodage rejeté, original conservé"));
+    if (act === "pause") toast(t("Encodage en pause"));
+    if (act === "resume") toast(t("Encodage repris"));
     fetchJobs();
   } catch (e) { toast(e.message, true); }
 }
@@ -2371,16 +2370,16 @@ function fmtClock(s) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
 }
-const LANGS = { fre: "Français", fra: "Français", fr: "Français", eng: "Anglais", en: "Anglais", ger: "Allemand",
-  deu: "Allemand", spa: "Espagnol", ita: "Italien", jpn: "Japonais", por: "Portugais", und: "" };
-function trackLabel(t, i, kind) {
-  const lang = t.language ? (LANGS[t.language] ?? t.language) : "";
+const LANGS = { fre: t("Français"), fra: t("Français"), fr: t("Français"), eng: t("Anglais"), en: t("Anglais"), ger: t("Allemand"),
+  deu: t("Allemand"), spa: t("Espagnol"), ita: t("Italien"), jpn: t("Japonais"), por: t("Portugais"), und: "" };
+function trackLabel(tr, i, kind) {
+  const lang = tr.language ? (LANGS[tr.language] ?? tr.language) : "";
   const codec = { hdmv_pgs_subtitle: "PGS", dvd_subtitle: "VobSub", subrip: "SRT", ass: "ASS", ac3: "AC3", eac3: "E-AC3",
-    dts: "DTS", truehd: "TrueHD", aac: "AAC", opus: "Opus", flac: "FLAC" }[t.codec] || (t.codec || "").toUpperCase();
-  const ch = kind === "audio" && t.channels ? ` ${t.channels > 2 ? (t.channels - 1) + ".1" : t.channels === 2 ? "stéréo" : "mono"}` : "";
-  const bits = [lang || `Piste ${i + 1}`, codec + ch];
-  if (t.title) bits.push(t.title);
-  if (t.forced) bits.push("forcés");
+    dts: "DTS", truehd: "TrueHD", aac: "AAC", opus: "Opus", flac: "FLAC" }[tr.codec] || (tr.codec || "").toUpperCase();
+  const ch = kind === "audio" && tr.channels ? ` ${tr.channels > 2 ? (tr.channels - 1) + ".1" : tr.channels === 2 ? t("stéréo") : t("mono")}` : "";
+  const bits = [lang || t("Piste {n}", { n: i + 1 }), codec + ch];
+  if (tr.title) bits.push(tr.title);
+  if (tr.forced) bits.push(t("forcés"));
   return bits.filter(Boolean).join(" · ");
 }
 // Can this browser decode the file's video as is (no re-encode)?
@@ -2403,10 +2402,10 @@ function pvCodecName(v) { return ({ hevc: "HEVC", av1: "AV1", h264: "H.264", vp9
 async function openPreview(id) {
   if (pv.id !== id || !pv.info) {
     Object.assign(pv, { id, info: null, tab: pv.tab, which: "out", audio: 0, sub: -1, mode: null, start: 0, t: 0, cmpT: null, wipe: 50 });
-    app.innerHTML = `<div class="muted" style="padding:20px">Analyse des fichiers…</div>`;
+    app.innerHTML = `<div class="muted" style="padding:20px">${t("Analyse des fichiers…")}</div>`;
     try { pv.info = await api(`/api/jobs/${id}/preview`); }
     catch (e) {
-      app.innerHTML = `<div class="page-head"><a class="btn ghost sm" href="${href("queue")}">${icon("back")}File</a></div>
+      app.innerHTML = `<div class="page-head"><a class="btn ghost sm" href="${href("queue")}">${icon("back")}${t("File")}</a></div>
         <div class="err-box">${esc(e.message)}</div>`;
       return;
     }
@@ -2423,28 +2422,28 @@ function renderPreview() {
   const gain = s.size_bytes - o.size_bytes;
   app.innerHTML = `
     <div class="page-head pv-head">
-      <a class="btn ghost sm icon" href="${href("queue")}" aria-label="Retour à la file">${icon("back")}</a>
+      <a class="btn ghost sm icon" href="${href("queue")}" aria-label="${t("Retour à la file")}">${icon("back")}</a>
       <div style="min-width:0;flex:1">
-        <div class="pv-title">${esc(job ? job.filename : "Aperçu")}</div>
+        <div class="pv-title">${esc(job ? job.filename : t("Aperçu"))}</div>
         <div class="muted small">${pvCodecName(s.video)} ${fmtBytes(s.size_bytes)} → ${pvCodecName(o.video)} ${fmtBytes(o.size_bytes)}
           ${gain > 0 ? `<span class="gain">−${fmtBytes(gain)}</span>` : ""}</div>
       </div>
     </div>
     <div class="seg" role="tablist">
-      <button type="button" data-tab="play" class="${pv.tab === "play" ? "on" : ""}">${icon("play")}Lecture</button>
-      <button type="button" data-tab="cmp" class="${pv.tab === "cmp" ? "on" : ""}">${icon("sliders")}Comparer l'image</button>
+      <button type="button" data-tab="play" class="${pv.tab === "play" ? "on" : ""}">${icon("play")}${t("Lecture")}</button>
+      <button type="button" data-tab="cmp" class="${pv.tab === "cmp" ? "on" : ""}">${icon("sliders")}${t("Comparer l'image")}</button>
     </div>
     <div id="pv-body"></div>
     ${job && job.state === "AWAITING_CONFIRMATION" ? `<div class="pv-actions">
-      <button class="btn good" id="pv-confirm">${icon("check")}Valider et remplacer</button>
-      <button class="btn bad" id="pv-reject">Rejeter</button></div>` : ""}`;
+      <button class="btn good" id="pv-confirm">${icon("check")}${t("Valider et remplacer")}</button>
+      <button class="btn bad" id="pv-reject">${t("Rejeter")}</button></div>` : ""}`;
   const onClick = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
   app.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => { pv.tab = b.dataset.tab; renderPreview(); }));
   onClick("pv-confirm", async () => { pvStop(); await jobAction(pv.id, "confirm"); navigate("queue"); });
   onClick("pv-reject", async () => {
-    if (!confirm("Rejeter ce réencodage ? L'original est conservé.")) return;
+    if (!confirm(t("Rejeter ce réencodage ? L'original est conservé."))) return;
     pvStop();
-    try { await api(`/api/jobs/${pv.id}/reject`, { method: "POST" }); toast("Réencodage rejeté, original conservé"); fetchJobs(); navigate("queue"); }
+    try { await api(`/api/jobs/${pv.id}/reject`, { method: "POST" }); toast(t("Réencodage rejeté, original conservé")); fetchJobs(); navigate("queue"); }
     catch (e) { toast(e.message, true); }
   });
   if (pv.tab === "play") renderPlayer(); else renderCompare();
@@ -2459,32 +2458,32 @@ function renderPlayer() {
   const reencoded = pv.mode === "h264" || burned;
   const audioOpts = f.audio.length
     ? f.audio.map((a, i) => `<option value="${i}" ${i === pv.audio ? "selected" : ""}>${esc(trackLabel(a, i, "audio"))}</option>`).join("")
-    : `<option value="-1">Aucune piste audio</option>`;
-  const subOpts = `<option value="-1">Aucun</option>` + f.subs.map((t, i) =>
-    `<option value="${i}" ${i === pv.sub ? "selected" : ""}>${esc(trackLabel(t, i, "sub"))}${t.text ? "" : " (incrusté)"}</option>`).join("");
+    : `<option value="-1">${t("Aucune piste audio")}</option>`;
+  const subOpts = `<option value="-1">${t("Aucun")}</option>` + f.subs.map((tr, i) =>
+    `<option value="${i}" ${i === pv.sub ? "selected" : ""}>${esc(trackLabel(tr, i, "sub"))}${tr.text ? "" : ` ${t("(incrusté)")}`}</option>`).join("");
   document.getElementById("pv-body").innerHTML = `
     <div class="seg small-seg">
-      <button type="button" data-which="out" class="${pv.which === "out" ? "on" : ""}">Encodé</button>
-      <button type="button" data-which="src" class="${pv.which === "src" ? "on" : ""}">Original</button>
+      <button type="button" data-which="out" class="${pv.which === "out" ? "on" : ""}">${t("Encodé")}</button>
+      <button type="button" data-which="src" class="${pv.which === "src" ? "on" : ""}">${t("Original")}</button>
     </div>
     <div class="pv-player" id="pv-player">
       <video id="pv-video" playsinline preload="auto"></video>
-      <div class="pv-loading hidden" id="pv-loading">Chargement…</div>
+      <div class="pv-loading hidden" id="pv-loading">${t("Chargement…")}</div>
     </div>
     <div class="pv-controls">
-      <button class="btn ghost icon" id="pv-play" aria-label="Lecture">${icon("play")}</button>
+      <button class="btn ghost icon" id="pv-play" aria-label="${t("Lecture")}">${icon("play")}</button>
       <span class="pv-time" id="pv-time">0:00</span>
-      <input type="range" id="pv-seek" min="0" max="${Math.floor(f.duration_s)}" step="1" value="${Math.floor(pv.t)}" aria-label="Position">
+      <input type="range" id="pv-seek" min="0" max="${Math.floor(f.duration_s)}" step="1" value="${Math.floor(pv.t)}" aria-label="${t("Position")}">
       <span class="pv-time muted">${fmtClock(f.duration_s)}</span>
-      <button class="btn ghost icon" id="pv-full" aria-label="Plein écran">${icon("expand")}</button>
+      <button class="btn ghost icon" id="pv-full" aria-label="${t("Plein écran")}">${icon("expand")}</button>
     </div>
     <div class="fields pv-tracks">
-      <label class="field"><span>Audio</span><select id="pv-audio">${audioOpts}</select></label>
-      <label class="field"><span>Sous-titres</span><select id="pv-sub">${subOpts}</select></label>
+      <label class="field"><span>${t("Audio")}</span><select id="pv-audio">${audioOpts}</select></label>
+      <label class="field"><span>${t("Sous-titres")}</span><select id="pv-sub">${subOpts}</select></label>
     </div>
     <div class="pv-note ${reencoded ? "warn" : ""}">${reencoded
-      ? `Vidéo convertie en H.264 pour le navigateur${burned ? " (sous-titres image incrustés)" : ""} : elle ne montre pas la qualité exacte. Pour juger l'image, utilise <a href="#" id="pv-to-cmp">Comparer l'image</a>.`
-      : `Image d'origine (${pvCodecName(f.video)}), sans conversion. Audio converti en stéréo pour le navigateur.`}</div>`;
+      ? `${burned ? t("Vidéo convertie en H.264 pour le navigateur (sous-titres image incrustés) : elle ne montre pas la qualité exacte.") : t("Vidéo convertie en H.264 pour le navigateur : elle ne montre pas la qualité exacte.")} ${t("Pour juger l'image, utilise {link}.", { link: `<a href="#" id="pv-to-cmp">${t("Comparer l'image")}</a>` })}`
+      : t("Image d'origine ({codec}), sans conversion. Audio converti en stéréo pour le navigateur.", { codec: pvCodecName(f.video) })}</div>`;
 
   const v = document.getElementById("pv-video");
   const seek = document.getElementById("pv-seek");
@@ -2508,10 +2507,10 @@ function renderPlayer() {
     if (!v.getAttribute("src")) return;
     if (pv.mode === "copy") {  // the browser claimed support but can't decode: convert
       pv.mode = "h264";
-      toast("Lecture directe impossible : vidéo convertie pour le navigateur");
+      toast(t("Lecture directe impossible : vidéo convertie pour le navigateur"));
       renderPlayer();
       pvLoad(true);
-    } else toast("Lecture impossible", true);
+    } else toast(t("Lecture impossible"), true);
   });
   playBtn.addEventListener("click", () => {
     if (!v.getAttribute("src")) return pvLoad(true);
@@ -2581,32 +2580,32 @@ async function pvLoad(autoplay) {
 // --- Comparer --------------------------------------------------------------
 function renderCompare() {
   const dur = pv.info.out.duration_s;
-  const t = Math.min(Math.max(0, pv.cmpT ?? Math.round(dur / 3)), Math.max(0, Math.floor(dur) - 1));
-  pv.cmpT = t;
-  const zooms = [["fit", "Ajusté"], ["1", "100 %"], ["2", "200 %"]];
+  const ct = Math.min(Math.max(0, pv.cmpT ?? Math.round(dur / 3)), Math.max(0, Math.floor(dur) - 1));
+  pv.cmpT = ct;
+  const zooms = [["fit", t("Ajusté")], ["1", t("100 %")], ["2", t("200 %")]];
   document.getElementById("pv-body").innerHTML = `
     <div class="pv-controls">
-      <button class="btn ghost sm" id="cmp-prev" aria-label="10 secondes avant">−10 s</button>
-      <input type="range" id="cmp-seek" min="0" max="${Math.max(0, Math.floor(dur) - 1)}" step="1" value="${t}" aria-label="Instant">
-      <button class="btn ghost sm" id="cmp-next" aria-label="10 secondes après">+10 s</button>
-      <span class="pv-time" id="cmp-time">${fmtClock(t)}</span>
+      <button class="btn ghost sm" id="cmp-prev" aria-label="${t("10 secondes avant")}">−10 s</button>
+      <input type="range" id="cmp-seek" min="0" max="${Math.max(0, Math.floor(dur) - 1)}" step="1" value="${ct}" aria-label="${t("Instant")}">
+      <button class="btn ghost sm" id="cmp-next" aria-label="${t("10 secondes après")}">+10 s</button>
+      <span class="pv-time" id="cmp-time">${fmtClock(ct)}</span>
     </div>
     <div class="row pv-cmp-bar">
       <div class="seg small-seg">${zooms.map(([z, l]) => `<button type="button" data-zoom="${z}" class="${pv.zoom === z ? "on" : ""}">${l}</button>`).join("")}</div>
-      <button class="btn ghost sm" id="cmp-rand">${icon("refresh")}Autre moment</button>
+      <button class="btn ghost sm" id="cmp-rand">${icon("refresh")}${t("Autre moment")}</button>
     </div>
     <div class="cmp-box">
       <div class="cmp-wrap zoom-${pv.zoom}" id="cmp-wrap">
         <div class="cmp-stage" id="cmp-stage">
-          <img id="cmp-out" alt="Encodé" draggable="false">
-          <div class="cmp-top" id="cmp-top"><img id="cmp-src" alt="Original" draggable="false"></div>
+          <img id="cmp-out" alt="${t("Encodé")}" draggable="false">
+          <div class="cmp-top" id="cmp-top"><img id="cmp-src" alt="${t("Original")}" draggable="false"></div>
         </div>
       </div>
-      <div class="cmp-line" id="cmp-line"><span class="cmp-handle" id="cmp-handle" aria-label="Glisser pour comparer"></span></div>
-      <span class="cmp-tag left">Original</span><span class="cmp-tag right">Encodé</span>
-      <div class="pv-loading" id="cmp-loading">Extraction des images…</div>
+      <div class="cmp-line" id="cmp-line"><span class="cmp-handle" id="cmp-handle" aria-label="${t("Glisser pour comparer")}"></span></div>
+      <span class="cmp-tag left">${t("Original")}</span><span class="cmp-tag right">${t("Encodé")}</span>
+      <div class="pv-loading" id="cmp-loading">${t("Extraction des images…")}</div>
     </div>
-    <div class="pv-note">Même image de l'original (à gauche) et de l'encodé (à droite), sans perte. Fais glisser la barre ; en 100 % ou 200 %, fais défiler pour te déplacer.</div>`;
+    <div class="pv-note">${t("Même image de l'original (à gauche) et de l'encodé (à droite), sans perte. Fais glisser la barre ; en 100 % ou 200 %, fais défiler pour te déplacer.")}</div>`;
 
   const stage = document.getElementById("cmp-stage");
   const wrap = document.getElementById("cmp-wrap");
@@ -2651,7 +2650,7 @@ function renderCompare() {
     Promise.all(imgs).then(ok => {
       if (pv.cmpT !== tt) return;
       loading.classList.add("hidden");
-      if (!ok.every(Boolean)) toast("Impossible d'extraire l'image à cet instant", true);
+      if (!ok.every(Boolean)) toast(t("Impossible d'extraire l'image à cet instant"), true);
     });
   };
   const seek = document.getElementById("cmp-seek");
@@ -2686,16 +2685,16 @@ function renderLogs() {
   clearInterval(logsTimer);
   app.innerHTML = `
     <div class="page-head">
-      <h2>Logs</h2>
+      <h2>${t("Logs")}</h2>
       <div class="actions">
-        <select id="log-level" aria-label="Niveau">
-          <option value="">Tout</option>
-          <option value="INFO">Info et +</option>
-          <option value="WARNING" selected>Avertissements et +</option>
-          <option value="ERROR">Erreurs</option>
+        <select id="log-level" aria-label="${t("Niveau")}">
+          <option value="">${t("Tout")}</option>
+          <option value="INFO">${t("Info et +")}</option>
+          <option value="WARNING" selected>${t("Avertissements et +")}</option>
+          <option value="ERROR">${t("Erreurs")}</option>
         </select>
-        <button class="btn ghost icon" id="log-refresh" title="Rafraîchir" aria-label="Rafraîchir">${icon("refresh")}</button>
-        <button class="btn ghost icon" id="log-clear" title="Vider" aria-label="Vider">${icon("trash")}</button>
+        <button class="btn ghost icon" id="log-refresh" title="${t("Rafraîchir")}" aria-label="${t("Rafraîchir")}">${icon("refresh")}</button>
+        <button class="btn ghost icon" id="log-clear" title="${t("Vider")}" aria-label="${t("Vider")}">${icon("trash")}</button>
       </div>
     </div>
     <div class="panel flush"><div id="log-list" class="logs"></div></div>`;
@@ -2714,7 +2713,7 @@ async function loadLogs() {
   const level = levelSel.value;
   try {
     const { logs } = await api(`/api/logs?limit=500${level ? "&level=" + level : ""}`);
-    if (!logs.length) { list.innerHTML = emptyState("logs", "Aucun log", level ? "Rien à ce niveau." : ""); return; }
+    if (!logs.length) { list.innerHTML = emptyState("logs", t("Aucun log"), level ? t("Rien à ce niveau.") : ""); return; }
     list.innerHTML = logs.slice().reverse().map(r => `
       <div class="logline ${r.level}">
         <span class="lt">${new Date(r.ts * 1000).toLocaleTimeString()}</span>
@@ -2757,118 +2756,117 @@ async function renderSettings() {
   const num = (id, v, attrs = "") => `<input type="number" inputmode="decimal" id="${id}" value="${v}" ${attrs}>`;
 
   app.innerHTML = `
-    <div class="page-head"><h2>Réglages</h2></div>
+    <div class="page-head"><h2>${t("Réglages")}</h2></div>
 
     <div class="panel">
-      <h3>Encodage</h3>
+      <h3>${t("Encodage")}</h3>
       <div class="fields">
-        <label class="field"><span>Encodages simultanés</span>${num("set-par", enc.max_parallel_encodes, 'min="1" step="1"')}</label>
-        <label class="field"><span>Analyses simultanées (scan)</span>${num("set-scan-workers", enc.scan_workers ?? 8, 'min="1" max="32" step="1"')}</label>
-        <label class="field"><span>Tag ajouté au nom</span><input type="text" id="set-tag" value="${esc(enc.filename_tag || "")}" placeholder="vide = aucun"></label>
+        <label class="field"><span>${t("Encodages simultanés")}</span>${num("set-par", enc.max_parallel_encodes, 'min="1" step="1"')}</label>
+        <label class="field"><span>${t("Analyses simultanées (scan)")}</span>${num("set-scan-workers", enc.scan_workers ?? 8, 'min="1" max="32" step="1"')}</label>
+        <label class="field"><span>${t("Tag ajouté au nom")}</span><input type="text" id="set-tag" value="${esc(enc.filename_tag || "")}" placeholder="${t("vide = aucun")}"></label>
       </div>
-      <label class="check-line"><input type="checkbox" id="set-rw" ${enc.rewrite_codec_tags ? "checked" : ""}> <span>Renommer le codec dans le nom <span class="muted">(x264 → x265)</span></span></label>
-      <label class="check-line"><input type="checkbox" id="set-copy" ${enc.copy_to_work !== false ? "checked" : ""}> <span>Copier dans le dossier de travail avant l'encodage</span></label>
-      <div class="section-hint" style="margin:-2px 0 8px 30px">Conseillé pour une bibliothèque sur NAS ou réseau. Décoche si elle est sur un disque de ce PC : l'encodage lit directement l'original (pas de copie, moins de place utilisée).</div>
-      <div class="section-hint" style="margin:6px 0 12px">L'audio et les sous-titres sont toujours copiés tels quels.</div>
-      <button class="btn" id="set-enc-save">Enregistrer</button>
+      <label class="check-line"><input type="checkbox" id="set-rw" ${enc.rewrite_codec_tags ? "checked" : ""}> <span>${t("Renommer le codec dans le nom")} <span class="muted">(x264 → x265)</span></span></label>
+      <label class="check-line"><input type="checkbox" id="set-copy" ${enc.copy_to_work !== false ? "checked" : ""}> <span>${t("Copier dans le dossier de travail avant l'encodage")}</span></label>
+      <div class="section-hint" style="margin:-2px 0 8px 30px">${t("Conseillé pour une bibliothèque sur NAS ou réseau. Décoche si elle est sur un disque de ce PC : l'encodage lit directement l'original (pas de copie, moins de place utilisée).")}</div>
+      <div class="section-hint" style="margin:6px 0 12px">${t("L'audio et les sous-titres sont toujours copiés tels quels.")}</div>
+      <button class="btn" id="set-enc-save">${t("Enregistrer")}</button>
     </div>
 
     <div class="panel">
-      <h3>Corbeille</h3>
-      <div class="section-hint">Après un remplacement, l'original est déplacé dans <code>.vlo-corbeille</code>
-        à la racine du dossier scanné, puis supprimé après ce délai. On peut le remettre en place depuis la file.</div>
+      <h3>${t("Corbeille")}</h3>
+      <div class="section-hint">${t("Après un remplacement, l'original est déplacé dans {dir} à la racine du dossier scanné, puis supprimé après ce délai. On peut le remettre en place depuis la file.", { dir: "<code>.vlo-corbeille</code>" })}</div>
       <div class="fields">
-        <label class="field"><span>Garder les originaux (jours)</span>${num("set-trash-days", data.trash_days ?? 14, 'min="0" max="365" step="1"')}</label>
+        <label class="field"><span>${t("Garder les originaux (jours)")}</span>${num("set-trash-days", data.trash_days ?? 14, 'min="0" max="365" step="1"')}</label>
       </div>
       <div class="muted small" id="trash-info" style="margin:2px 0 12px">…</div>
       <div class="row">
-        <button class="btn" id="set-trash-save">Enregistrer</button>
-        <button class="btn bad ghost" id="trash-empty" hidden>${icon("trash")}Vider maintenant</button>
+        <button class="btn" id="set-trash-save">${t("Enregistrer")}</button>
+        <button class="btn bad ghost" id="trash-empty" hidden>${icon("trash")}${t("Vider maintenant")}</button>
       </div>
-      <div class="section-hint" style="margin-top:8px">0 = pas de corbeille : l'original est supprimé dès la validation.</div>
+      <div class="section-hint" style="margin-top:8px">${t("0 = pas de corbeille : l'original est supprimé dès la validation.")}</div>
     </div>
 
     <div class="panel" id="sec-panel">
-      <h3>Accès depuis les autres appareils</h3>
+      <h3>${t("Accès depuis les autres appareils")}</h3>
       <div id="sec-info" class="section-hint">…</div>
       <div class="fields" id="sec-fields">
-        <label class="field" id="sec-cur-wrap"><span>Mot de passe actuel</span><input type="password" id="sec-cur" autocomplete="current-password"></label>
-        <label class="field"><span>Nouveau mot de passe</span><input type="password" id="sec-new" autocomplete="new-password" minlength="6"></label>
+        <label class="field" id="sec-cur-wrap"><span>${t("Mot de passe actuel")}</span><input type="password" id="sec-cur" autocomplete="current-password"></label>
+        <label class="field"><span>${t("Nouveau mot de passe")}</span><input type="password" id="sec-new" autocomplete="new-password" minlength="6"></label>
       </div>
       <div class="row">
-        <button class="btn" id="sec-save">${icon("lock")}Changer le mot de passe</button>
-        <button class="btn ghost" id="sec-logout" hidden>Se déconnecter</button>
+        <button class="btn" id="sec-save">${icon("lock")}${t("Changer le mot de passe")}</button>
+        <button class="btn ghost" id="sec-logout" hidden>${t("Se déconnecter")}</button>
       </div>
     </div>
 
     <div class="panel">
-      <h3>Score de priorité</h3>
+      <h3>${t("Score de priorité")}</h3>
       <div class="fields">
-        <label class="field"><span>Poids surdébit</span>${num("set-wo", sc.weight_overhead, 'step="0.1"')}</label>
-        <label class="field"><span>Poids gain</span>${num("set-wg", sc.weight_gain, 'step="0.1"')}</label>
-        <label class="field"><span>Gain de référence (Go)</span>${num("set-gr", sc.gain_ref_gb, 'step="0.5"')}</label>
-        <label class="field"><span>Surdébit minimum</span>${num("set-mo", sc.min_overhead_ratio, 'step="0.1"')}</label>
+        <label class="field"><span>${t("Poids surdébit")}</span>${num("set-wo", sc.weight_overhead, 'step="0.1"')}</label>
+        <label class="field"><span>${t("Poids gain")}</span>${num("set-wg", sc.weight_gain, 'step="0.1"')}</label>
+        <label class="field"><span>${t("Gain de référence (Go)")}</span>${num("set-gr", sc.gain_ref_gb, 'step="0.5"')}</label>
+        <label class="field"><span>${t("Surdébit minimum")}</span>${num("set-mo", sc.min_overhead_ratio, 'step="0.1"')}</label>
       </div>
-      <label class="check-line"><input type="checkbox" id="set-dv" ${sc.exclude_dolby_vision ? "checked" : ""}> <span>Exclure le Dolby Vision <span class="muted">(recommandé)</span></span></label>
-      <div class="row" style="margin-top:10px"><button class="btn" id="set-save">Enregistrer</button>
-      <span class="muted small">Pris en compte au prochain scan.</span></div>
+      <label class="check-line"><input type="checkbox" id="set-dv" ${sc.exclude_dolby_vision ? "checked" : ""}> <span>${t("Exclure le Dolby Vision")} <span class="muted">${t("(recommandé)")}</span></span></label>
+      <div class="row" style="margin-top:10px"><button class="btn" id="set-save">${t("Enregistrer")}</button>
+      <span class="muted small">${t("Pris en compte au prochain scan.")}</span></div>
     </div>
 
     <div class="panel">
-      <h3>Détection animation / anime</h3>
-      <label class="field"><span>Clé API TMDB (gratuite sur themoviedb.org)</span>
-        <input type="text" id="set-tmdb-key" value="${esc(cd.tmdb_api_key || "")}" placeholder="vide = désactivé" autocomplete="off" spellcheck="false"></label>
-      <label class="check-line"><input type="checkbox" id="set-tmdb-on" ${cd.tmdb_enabled ? "checked" : ""}> <span>Utiliser TMDB</span></label>
-      <label class="field" style="margin-top:8px"><span>Mots-clés de repli (un par ligne)</span>
+      <h3>${t("Détection animation / anime")}</h3>
+      <label class="field"><span>${t("Clé API TMDB (gratuite sur themoviedb.org)")}</span>
+        <input type="text" id="set-tmdb-key" value="${esc(cd.tmdb_api_key || "")}" placeholder="${t("vide = désactivé")}" autocomplete="off" spellcheck="false"></label>
+      <label class="check-line"><input type="checkbox" id="set-tmdb-on" ${cd.tmdb_enabled ? "checked" : ""}> <span>${t("Utiliser TMDB")}</span></label>
+      <label class="field" style="margin-top:8px"><span>${t("Mots-clés de repli (un par ligne)")}</span>
         <textarea id="set-kw" rows="3">${esc((cd.animation_keywords || []).join("\n"))}</textarea></label>
-      <div class="row"><button class="btn" id="set-cd-save">Enregistrer</button>
-      <span class="muted small">Pris en compte au prochain scan.</span></div>
+      <div class="row"><button class="btn" id="set-cd-save">${t("Enregistrer")}</button>
+      <span class="muted small">${t("Pris en compte au prochain scan.")}</span></div>
     </div>
 
     <div class="panel">
-      <h3>Dossier de travail local</h3>
-      <div class="section-hint">Les fichiers y sont copiés, encodés puis renvoyés. Choisis un disque local rapide.</div>
+      <h3>${t("Dossier de travail local")}</h3>
+      <div class="section-hint">${t("Les fichiers y sont copiés, encodés puis renvoyés. Choisis un disque local rapide.")}</div>
       <label class="field"><input type="text" id="set-wd" value="${esc(data.work_dir)}" spellcheck="false"></label>
-      <div class="row"><button class="btn" id="set-wd-save">Enregistrer</button>
-      <span class="muted small">Tolérance de durée : ${data.duration_tolerance_pct}%</span></div>
+      <div class="row"><button class="btn" id="set-wd-save">${t("Enregistrer")}</button>
+      <span class="muted small">${t("Tolérance de durée : {pct}%", { pct: data.duration_tolerance_pct })}</span></div>
     </div>
 
     <div class="panel">
-      <h3>Cibles bits/pixel</h3>
-      <div class="section-hint">Plus bas = on attend un fichier plus compressé. L'animation compresse mieux.</div>
+      <h3>${t("Cibles bits/pixel")}</h3>
+      <div class="section-hint">${t("Plus bas = on attend un fichier plus compressé. L'animation compresse mieux.")}</div>
       <div class="row" style="align-items:flex-start;gap:24px">
-        <div style="flex:1;min-width:220px"><div class="muted small" style="margin-bottom:6px">Films et séries</div>
-          <table><thead><tr><th>Hauteur</th><th>bpp</th></tr></thead>
+        <div style="flex:1;min-width:220px"><div class="muted small" style="margin-bottom:6px">${t("Films et séries")}</div>
+          <table><thead><tr><th>${t("Hauteur")}</th><th>bpp</th></tr></thead>
           <tbody>${bandRows(data.reference_bands, "live")}</tbody></table></div>
-        <div style="flex:1;min-width:220px"><div class="muted small" style="margin-bottom:6px">Animation / anime</div>
-          <table><thead><tr><th>Hauteur</th><th>bpp</th></tr></thead>
+        <div style="flex:1;min-width:220px"><div class="muted small" style="margin-bottom:6px">${t("Animation / anime")}</div>
+          <table><thead><tr><th>${t("Hauteur")}</th><th>bpp</th></tr></thead>
           <tbody>${bandRows(data.animation_bands, "anim")}</tbody></table></div>
       </div>
-      <div class="row" style="margin-top:14px"><button class="btn" id="set-bands-save">Enregistrer</button>
-      <span class="muted small">Relance un scan pour recalculer.</span></div>
+      <div class="row" style="margin-top:14px"><button class="btn" id="set-bands-save">${t("Enregistrer")}</button>
+      <span class="muted small">${t("Relance un scan pour recalculer.")}</span></div>
     </div>
 
     <div class="panel">
-      <h3>Profils d'encodage</h3>
-      <div class="section-hint">Du plus qualitatif au plus compressé. CRF plus bas = meilleure qualité.</div>
-      <div class="table-wrap"><table><thead><tr><th>Profil</th><th>Niveau</th><th class="num">CRF x265</th><th>Preset x265</th>
+      <h3>${t("Profils d'encodage")}</h3>
+      <div class="section-hint">${t("Du plus qualitatif au plus compressé. CRF plus bas = meilleure qualité.")}</div>
+      <div class="table-wrap"><table><thead><tr><th>${t("Profil")}</th><th>${t("Niveau")}</th><th class="num">CRF x265</th><th>Preset x265</th>
       <th class="num">CRF AV1</th><th class="num">Preset AV1</th></tr></thead>
       <tbody>${profiles}</tbody></table></div>
     </div>
 
     <div class="panel">
       <h3>ffmpeg</h3>
-      <div id="ffmpeg-info" class="muted">Chargement…</div>
+      <div id="ffmpeg-info" class="muted">${t("Chargement…")}</div>
       <div class="row" style="margin-top:12px">
-        <button class="btn ghost" id="ff-check">${icon("refresh")}Vérifier</button>
-        <button class="btn" id="ff-update">Mettre à jour ffmpeg</button>
+        <button class="btn ghost" id="ff-check">${icon("refresh")}${t("Vérifier")}</button>
+        <button class="btn" id="ff-update">${t("Mettre à jour ffmpeg")}</button>
       </div>
     </div>
 
     <div class="panel">
-      <h3>Assistant de démarrage</h3>
-      <div class="section-hint">Revoir l'explication et refaire les réglages de base (mot de passe, ffmpeg, TMDB, bibliothèque).</div>
-      <button class="btn ghost" id="set-onb">Relancer l'assistant</button>
+      <h3>${t("Assistant de démarrage")}</h3>
+      <div class="section-hint">${t("Revoir l'explication et refaire les réglages de base (mot de passe, ffmpeg, TMDB, bibliothèque).")}</div>
+      <button class="btn ghost" id="set-onb">${t("Relancer l'assistant")}</button>
     </div>`;
   document.getElementById("set-onb").addEventListener("click", () => showOnboarding());
 
@@ -2877,21 +2875,21 @@ async function renderSettings() {
     catch (e) { toast(e.message, true); }
   };
   document.getElementById("set-wd-save").addEventListener("click", () =>
-    save({ work_dir: document.getElementById("set-wd").value.trim() }, "Dossier de travail enregistré"));
+    save({ work_dir: document.getElementById("set-wd").value.trim() }, t("Dossier de travail enregistré")));
   document.getElementById("set-save").addEventListener("click", () => save({
     weight_overhead: +document.getElementById("set-wo").value,
     weight_gain: +document.getElementById("set-wg").value,
     gain_ref_gb: +document.getElementById("set-gr").value,
     min_overhead_ratio: +document.getElementById("set-mo").value,
     exclude_dolby_vision: document.getElementById("set-dv").checked,
-  }, "Score enregistré"));
+  }, t("Score enregistré")));
   document.getElementById("set-cd-save").addEventListener("click", () => {
     const kws = document.getElementById("set-kw").value.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
     save({
       tmdb_api_key: document.getElementById("set-tmdb-key").value.trim(),
       tmdb_enabled: document.getElementById("set-tmdb-on").checked,
       animation_keywords: kws,
-    }, "Détection enregistrée");
+    }, t("Détection enregistrée"));
   });
   document.getElementById("set-enc-save").addEventListener("click", () => {
     const par = parseInt(document.getElementById("set-par").value, 10);
@@ -2902,23 +2900,23 @@ async function renderSettings() {
       filename_tag: document.getElementById("set-tag").value,
       rewrite_codec_tags: document.getElementById("set-rw").checked,
       copy_to_work: document.getElementById("set-copy").checked,
-    }, "Encodage enregistré");
+    }, t("Encodage enregistré"));
   });
   document.getElementById("set-bands-save").addEventListener("click", () => save({
     reference_bands: collectBands("live"),
     animation_bands: collectBands("anim"),
-  }, "Tables enregistrées — relance un scan"));
+  }, t("Tables enregistrées — relance un scan")));
 
   document.getElementById("set-trash-save").addEventListener("click", async () => {
     const d = parseFloat(document.getElementById("set-trash-days").value);
-    await save({ trash_days: Number.isFinite(d) && d >= 0 ? Math.min(d, 365) : 14 }, "Corbeille enregistrée");
+    await save({ trash_days: Number.isFinite(d) && d >= 0 ? Math.min(d, 365) : 14 }, t("Corbeille enregistrée"));
     loadTrashInfo();
   });
   document.getElementById("trash-empty").addEventListener("click", async () => {
-    if (!confirm("Supprimer définitivement tous les originaux de la corbeille ? Ils ne pourront plus être remis en place.")) return;
+    if (!confirm(t("Supprimer définitivement tous les originaux de la corbeille ? Ils ne pourront plus être remis en place."))) return;
     try {
       const r = await api("/api/trash/empty", { method: "POST" });
-      toast(`${plural(r.deleted, "original supprimé", "originaux supprimés")} · ${fmtBytes(r.freed_bytes)} libérés`);
+      toast(tn(r.deleted, "{n} original supprimé · {size} libérés", "{n} originaux supprimés · {size} libérés", { size: fmtBytes(r.freed_bytes) }));
       loadTrashInfo(); fetchJobs();
     } catch (e) { toast(e.message, true); }
   });
@@ -2929,13 +2927,13 @@ async function renderSettings() {
   document.getElementById("ff-check").addEventListener("click", () => loadFfmpegInfo());
   document.getElementById("ff-update").addEventListener("click", async () => {
     const btn = document.getElementById("ff-update");
-    btn.disabled = true; btn.textContent = "Téléchargement…";
+    btn.disabled = true; btn.textContent = t("Téléchargement…");
     try {
       const r = await api("/api/ffmpeg/update", { method: "POST" });
-      toast("ffmpeg mis à jour" + (r.version ? ` (${r.version})` : ""));
+      toast(t("ffmpeg mis à jour") + (r.version ? ` (${r.version})` : ""));
       await loadFfmpegInfo();
     } catch (e) { toast(e.message, true); }
-    finally { btn.disabled = false; btn.textContent = "Mettre à jour ffmpeg"; }
+    finally { btn.disabled = false; btn.textContent = t("Mettre à jour ffmpeg"); }
   });
 }
 
@@ -2943,11 +2941,11 @@ async function loadTrashInfo() {
   const el = document.getElementById("trash-info");
   if (!el) return;
   try {
-    const t = await api("/api/trash");
-    el.textContent = t.count
-      ? `${plural(t.count, "original", "originaux")} en corbeille · ${fmtBytes(t.size_bytes)}`
-      : "Corbeille vide.";
-    document.getElementById("trash-empty").hidden = !t.count;
+    const tr = await api("/api/trash");
+    el.textContent = tr.count
+      ? tn(tr.count, "{n} original en corbeille · {size}", "{n} originaux en corbeille · {size}", { size: fmtBytes(tr.size_bytes) })
+      : t("Corbeille vide.");
+    document.getElementById("trash-empty").hidden = !tr.count;
   } catch (e) { el.textContent = e.message; }
 }
 
@@ -2958,21 +2956,21 @@ async function loadSecurity() {
   try { st = await api("/api/auth/status"); } catch (e) { info.textContent = e.message; return; }
   info.textContent = st.trusted
     ? (st.password_set
-      ? "Les autres appareils (téléphone…) se connectent avec un mot de passe. Ce PC n'en a pas besoin."
-      : "Aucun mot de passe : les autres appareils ne peuvent rien faire tant qu'il n'est pas choisi.")
-    : "Tu es connecté avec le mot de passe. Le changer déconnecte les autres appareils.";
+      ? t("Les autres appareils (téléphone…) se connectent avec un mot de passe. Ce PC n'en a pas besoin.")
+      : t("Aucun mot de passe : les autres appareils ne peuvent rien faire tant qu'il n'est pas choisi."))
+    : t("Tu es connecté avec le mot de passe. Le changer déconnecte les autres appareils.");
   document.getElementById("sec-cur-wrap").hidden = st.trusted || !st.password_set;
-  document.getElementById("sec-save").lastChild.textContent = st.password_set ? "Changer le mot de passe" : "Définir le mot de passe";
+  document.getElementById("sec-save").lastChild.textContent = st.password_set ? t("Changer le mot de passe") : t("Définir le mot de passe");
   const out = document.getElementById("sec-logout");
   out.hidden = st.trusted;
   out.onclick = async () => { await api("/api/auth/logout", { method: "POST" }); location.reload(); };
   document.getElementById("sec-save").onclick = async () => {
     const cur = document.getElementById("sec-cur").value;
     const nw = document.getElementById("sec-new").value;
-    if (nw.length < 6) return toast("6 caractères minimum", true);
+    if (nw.length < 6) return toast(t("6 caractères minimum"), true);
     try {
       await api("/api/auth/password", { method: "POST", body: JSON.stringify({ current: cur || null, new: nw }) });
-      toast("Mot de passe enregistré");
+      toast(t("Mot de passe enregistré"));
       document.getElementById("sec-cur").value = document.getElementById("sec-new").value = "";
       loadSecurity();
     } catch (e) { toast(e.message, true); }
@@ -2994,14 +2992,14 @@ async function showLogin() {
       <img src="icon.svg" alt="" class="login-logo">
       <h2>VideoLibraryOptimizer</h2>
       <p class="muted">${setup
-        ? "Première connexion depuis un autre appareil : choisis le mot de passe qui protégera l'application."
-        : "Mot de passe requis."}</p>
+        ? t("Première connexion depuis un autre appareil : choisis le mot de passe qui protégera l'application.")
+        : t("Mot de passe requis.")}</p>
       <input type="text" name="username" value="vlo" autocomplete="username" hidden>
       <input type="password" id="login-pw" autocomplete="${setup ? "new-password" : "current-password"}"
-        placeholder="${setup ? "Nouveau mot de passe (6+ caractères)" : "Mot de passe"}" required minlength="${setup ? 6 : 1}">
-      ${setup ? `<input type="password" id="login-pw2" autocomplete="new-password" placeholder="Confirme" required>` : ""}
+        placeholder="${setup ? t("Nouveau mot de passe (6+ caractères)") : t("Mot de passe")}" required minlength="${setup ? 6 : 1}">
+      ${setup ? `<input type="password" id="login-pw2" autocomplete="new-password" placeholder="${t("Confirme")}" required>` : ""}
       <div class="login-err" id="login-err"></div>
-      <button class="btn" type="submit">${setup ? "Enregistrer" : "Se connecter"}</button>
+      <button class="btn" type="submit">${setup ? t("Enregistrer") : t("Se connecter")}</button>
     </form>`;
   document.body.appendChild(el);
   const pw = el.querySelector("#login-pw");
@@ -3010,40 +3008,40 @@ async function showLogin() {
     ev.preventDefault();
     const err = el.querySelector("#login-err");
     err.textContent = "";
-    if (setup && pw.value !== el.querySelector("#login-pw2").value) { err.textContent = "Les deux saisies diffèrent."; return; }
+    if (setup && pw.value !== el.querySelector("#login-pw2").value) { err.textContent = t("Les deux saisies diffèrent."); return; }
     try {
       const r = await fetch(setup ? "/api/auth/setup" : "/api/auth/login", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password: pw.value }),
       });
       if (!r.ok) {
-        let d = "Erreur"; try { d = (await r.json()).detail || d; } catch (_) {}
+        let d = t("Erreur"); try { d = t((await r.json()).detail || "Erreur"); } catch (_) {}
         err.textContent = d.charAt(0).toUpperCase() + d.slice(1);
         pw.select();
         return;
       }
       location.reload();
-    } catch (e) { err.textContent = "Serveur injoignable"; }
+    } catch (e) { err.textContent = t("Serveur injoignable"); }
   });
 }
 
 async function loadFfmpegInfo() {
   const el = document.getElementById("ffmpeg-info");
   if (!el) return;
-  el.textContent = "Chargement…";
+  el.textContent = t("Chargement…");
   let d;
-  try { d = await api("/api/ffmpeg"); } catch (e) { el.textContent = "Erreur : " + e.message; return; }
+  try { d = await api("/api/ffmpeg"); } catch (e) { el.textContent = t("Erreur : {msg}", { msg: e.message }); return; }
   const btn = document.getElementById("ff-update");
   if (btn) btn.hidden = d.update_supported === false;
   let status;
-  if (!d.version) status = `<span class="chip bad">ffmpeg introuvable</span>`;
-  else if (d.update_supported === false) status = `<span class="chip good">✓ ffmpeg du système</span>`;
-  else if (d.update_available === true) status = `<span class="chip warn">Mise à jour disponible</span>`;
-  else if (d.update_available === false) status = `<span class="chip good">✓ À jour</span>`;
-  else status = `<span class="chip">Vérification impossible (hors ligne)</span>`;
+  if (!d.version) status = `<span class="chip bad">${t("ffmpeg introuvable")}</span>`;
+  else if (d.update_supported === false) status = `<span class="chip good">✓ ${t("ffmpeg du système")}</span>`;
+  else if (d.update_available === true) status = `<span class="chip warn">${t("Mise à jour disponible")}</span>`;
+  else if (d.update_available === false) status = `<span class="chip good">✓ ${t("À jour")}</span>`;
+  else status = `<span class="chip">${t("Vérification impossible (hors ligne)")}</span>`;
   const ver = d.version ? esc(d.version) : "—";
   const date = d.build_date ? ` · build ${esc(d.build_date)}` : "";
-  el.innerHTML = `${status}<div style="margin-top:8px;color:var(--text)">Version <strong>${ver}</strong>${date}</div>`
+  el.innerHTML = `${status}<div style="margin-top:8px;color:var(--text)">${t("Version")} <strong>${ver}</strong>${date}</div>`
     + `<div class="muted small" style="margin-top:2px;word-break:break-all">${esc(d.path || "")}</div>`;
 }
 
