@@ -191,6 +191,8 @@ class ScanRepo:
                        COALESCE(SUM(CASE WHEN excluded_reason IS NULL AND reencoded_at IS NULL
                                 THEN est_gain_bytes ELSE 0 END), 0) AS est_gain_bytes,
                        MAX(score) AS top_score,
+                       SUM(CASE WHEN reencoded_at IS NOT NULL THEN 1 ELSE 0 END) AS n_done,
+                       COALESCE(SUM(size_bytes), 0) AS size_bytes,
                        MAX(CASE WHEN content_type = 'animation' THEN 1 ELSE 0 END) AS is_animation,
                        MAX(is_anime) AS is_anime
                 FROM media_file

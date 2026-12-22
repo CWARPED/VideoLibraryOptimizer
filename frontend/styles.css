@@ -267,6 +267,19 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .season { border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 12px; overflow: hidden; background: var(--panel); }
 .season > .shead { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--panel-2); flex-wrap: wrap; }
 .season > .shead[data-excl] { cursor: pointer; }
+.season > .shead[data-season] { cursor: pointer; gap: 10px; padding: 10px 14px; }
+.season > .shead .chev { color: var(--muted); width: 14px; text-align: center; transition: transform .15s; }
+.season.collapsed > .shead .chev { transform: rotate(-90deg); }
+.season.collapsed { margin-bottom: 6px; }
+.season > .shead .s-chips { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-left: auto; }
+.series-sum { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: -4px 0 12px; }
+.series-sum .check-line { min-height: auto; }
+.series-sum .btn { margin-left: auto; }
+.chips-line { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+tr.dim td, .mcard.dim { opacity: .55; }
+.mcard.compact { padding-top: 8px; padding-bottom: 8px; }
+.mcard .mc-link { text-decoration: none; color: inherit; min-width: 0; }
+.mcard > a.chev { color: var(--muted); align-self: center; }
 .season > .shead .s-title { font-weight: 600; }
 .season .body { padding: 0; }
 .season .body .cards { padding: 10px; }
@@ -626,3 +639,5 @@ body.locked > :not(.login):not(#toast) { visibility: hidden; }
 .login-card input { width: 100%; font-size: 16px; padding: 12px 14px; }
 .login-card .btn { width: 100%; justify-content: center; min-height: 46px; }
 .login-err { color: var(--bad); min-height: 1.2em; font-size: 13.5px; }
+.mcard.nav3 { grid-template-columns: auto 1fr auto; align-items: center; }
+.mcard.nav3 .mc-foot { grid-column: 1 / -1; }

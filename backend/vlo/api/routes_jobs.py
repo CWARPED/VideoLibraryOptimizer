@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..core.enums import JobState
 from .common import get_state
+from .routes_library import pending_media_ids
 from .schemas import BatchRequest, job_to_dict
 
 router = APIRouter(prefix="/api", tags=["jobs"])
@@ -25,10 +26,20 @@ def _eligible(req: BatchRequest, request: Request):
             media = repo.list_season_episodes(req.series_slug, req.season)
         else:
             media = repo.list_episodes(req.series_slug)
-    # Only actual candidates: not excluded and not already re-encoded.
+    elif req.series_slugs:
+        for slug in req.series_slugs:
+            media += sorted(
+                repo.list_episodes(slug),
+                key=lambda m: ((m.classification.season or 0) if m.classification else 0,
+                               (m.classification.episode or 0) if m.classification else 0),
+            )
+    # Only actual candidates: not excluded, not already re-encoded, not already
+    # in the queue (selecting a whole series again must not double-enqueue).
+    pending = pending_media_ids(get_state(request))
     return [
         m for m in media
         if (m.score is None or m.score.excluded_reason is None) and m.reencoded_at is None
+        and m.id not in pending
     ]
 
 

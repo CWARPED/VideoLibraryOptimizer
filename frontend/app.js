@@ -134,6 +134,8 @@ const state = {
   openChecks: new Set(), // job ids whose validation details are expanded
   selMovies: new Set(),
   selEpisodes: new Set(), // episode file ids selected in the open series
+  selSeries: new Set(),   // whole series (slugs) selected in the series list
+  openSeasons: new Set(), // "slug|season" unfolded in the series view (folded by default)
   movieSort: { key: "score", dir: "desc" },
   seriesSort: { key: "est_gain_bytes", dir: "desc" },
   movieQuery: "",
@@ -399,7 +401,10 @@ async function route() {
     if (slug && (!state.openSeries || state.openSeries.slug !== slug)) {
       try { state.openSeries = await api(`/api/series/${encodeURIComponent(slug)}?${cp()}`); state.selEpisodes = new Set(); }
       catch (e) { toast(e.message, true); state.openSeries = null; }
-    } else if (!slug) state.openSeries = null;
+    } else if (!slug) {
+      state.openSeries = null;
+      try { await loadSeries(); } catch (_) {}  // counts change after an encode
+    }
   }
   if (v === "preview") {
     if (changed) window.scrollTo(0, 0);
@@ -551,8 +556,9 @@ function selSummary(n, gain, unit, ids) {
 }
 // Encode time of the selected lot, computed by the server file by file.
 const selEst = { key: "", html: "", seq: 0, timer: null };
-function selEstKey(ids) { return `${state.codec}|${state.profile}|${[...ids].sort((a, b) => a - b).join(",")}`; }
-function refreshSelEstimate(ids) {
+function selEstKey(ids) { return `${state.codec}|${state.profile}|${[...ids].map(String).sort().join(",")}`; }
+// `body` overrides the default {file_ids: ids} (e.g. whole series by slug).
+function refreshSelEstimate(ids, body) {
   clearTimeout(selEst.timer);
   if (!ids.length) return;
   const key = selEstKey(ids);
@@ -562,7 +568,7 @@ function refreshSelEstimate(ids) {
     try {
       const r = await api("/api/jobs/estimate", {
         method: "POST",
-        body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit, file_ids: ids }),
+        body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit, ...(body || { file_ids: ids }) }),
       });
       if (seq !== selEst.seq) return;
       let html = "";
@@ -786,7 +792,7 @@ function bindRowToggle(selector, attr, onToggle) {
   app.querySelectorAll(selector).forEach(row => row.addEventListener("click", (e) => {
     if (e.target.closest("button, a, select")) return;
     const cb = row.querySelector(`input[${attr}]`);
-    if (!cb) return;
+    if (!cb || cb.disabled) return;
     if (e.target !== cb) cb.checked = !cb.checked;
     onToggle(+cb.getAttribute(attr), cb.checked, row);
   }));
@@ -925,6 +931,7 @@ async function encodeMovies() {
 // ---------- SERIES ----------
 function episodeStateBadge(e) {
   if (e.reencoded) return `<span class="chip good" title="Déjà réencodé par l'application">✓ réencodé</span>`;
+  if (e.in_queue) return `<span class="chip hdr" title="Déjà dans la file d'attente">en file</span>`;
   if (e.excluded_reason) return `<span class="chip" title="${esc(e.excluded_reason)}">ignoré</span>`;
   return `<span class="chip warn">à traiter</span>`;
 }
@@ -956,35 +963,42 @@ function renderSeries() {
       emptyState("tv", "Aucune série détectée", "Lance un scan sur ton dossier de séries.", { href: href("scan"), label: "Scanner" });
     return;
   }
+  // Drop selected series that vanished or have nothing left to process.
+  for (const slug of [...state.selSeries]) {
+    const s = ss.find(x => x.series_slug === slug);
+    if (!s || !s.n_candidates) state.selSeries.delete(slug);
+  }
   const maxGain = ss.reduce((a, s) => Math.max(a, s.est_gain_bytes || 0), 0);
   const ar = (k) => sortArrow(state.seriesSort, k);
+  const cb = (s) => `<input type="checkbox" data-sslug="${esc(s.series_slug)}" ${state.selSeries.has(s.series_slug) ? "checked" : ""}
+      ${s.n_candidates ? "" : "disabled"} aria-label="Sélectionner toute la série" title="${s.n_candidates ? "Toute la série" : "Rien à traiter"}">`;
   let list;
   if (isPhone()) {
     list = `<div class="cards">${ss.map(s => `
-      <a class="mcard nav" href="${href("series", s.series_slug)}" style="text-decoration:none;color:inherit">
-        <div>
+      <div class="mcard nav3 ${state.selSeries.has(s.series_slug) ? "sel" : ""}" data-srow>
+        ${cb(s)}
+        <a class="mc-link" href="${href("series", s.series_slug)}">
           <div class="mc-title">${esc(s.series_title || s.series_slug)}</div>
-          <div class="mc-chips">${typeChip(s.content_type, s.is_anime, "Série")}
-            <span class="chip ${s.n_candidates ? "warn" : "good"}">${s.n_candidates}/${s.n_episodes} à traiter</span></div>
-        </div>
-        <span class="chev">${icon("chevron")}</span>
-        <div class="mc-foot">${gainBar(s.est_gain_bytes, maxGain)}</div>
-      </a>`).join("")}</div>`;
+          <div class="mc-chips">${progressChips(s)}</div>
+        </a>
+        <a class="chev" href="${href("series", s.series_slug)}" aria-label="Ouvrir">${icon("chevron")}</a>
+        ${s.est_gain_bytes ? `<div class="mc-foot">${gainBar(s.est_gain_bytes, maxGain)}</div>` : ""}
+      </div>`).join("")}</div>`;
   } else {
     const rows = ss.map(s => `
-      <tr data-slug="${esc(s.series_slug)}" class="srow">
-        <td class="cell-file">${esc(s.series_title || s.series_slug)}</td>
-        <td>${typeChip(s.content_type, s.is_anime, "Série")}</td>
-        <td class="num">${s.n_candidates}/${s.n_episodes}</td>
+      <tr data-slug="${esc(s.series_slug)}" class="srow ${state.selSeries.has(s.series_slug) ? "sel" : ""}">
+        <td style="width:40px">${cb(s)}</td>
+        <td class="cell-file">${esc(s.series_title || s.series_slug)} ${s.content_type === "animation" ? typeChip(s.content_type, s.is_anime, "Série") : ""}</td>
+        <td><div class="chips-line">${progressChips(s)}</div></td>
+        <td class="num col-sec">${fmtBytes(s.size_bytes)}</td>
         <td>${gainBar(s.est_gain_bytes, maxGain)}</td>
-        <td class="col-sec"><div class="score-bar"><span style="width:${Math.min(100, s.top_score || 0)}%"></span></div></td>
         <td class="num"><span class="muted">${icon("chevron")}</span></td>
       </tr>`).join("");
     list = `<div class="panel flush"><div class="table-wrap"><table>
-      <thead><tr><th>Série</th><th>Type</th>
-      <th class="num sortable" data-ssort="n_candidates">À traiter${ar("n_candidates")}</th>
+      <thead><tr><th></th><th>Série</th>
+      <th class="sortable" data-ssort="n_candidates">Épisodes${ar("n_candidates")}</th>
+      <th class="num col-sec sortable" data-ssort="size_bytes">Taille${ar("size_bytes")}</th>
       <th class="sortable" data-ssort="est_gain_bytes">Gain estimé${ar("est_gain_bytes")}</th>
-      <th class="col-sec sortable" data-ssort="top_score">Priorité${ar("top_score")}</th>
       <th style="width:40px"></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div></div>`;
@@ -995,8 +1009,14 @@ function renderSeries() {
       <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="s-more" title="Plus d'actions" aria-label="Plus d'actions">${icon("more")}</button></div></div>
     </div>
     ${isPhone() ? `<div class="toolbar">${sortSelect("s-sort", state.seriesSort, SERIES_SORTS)}</div>` : ""}
-    ${list}`;
+    ${list}
+    ${selectionBar("", "sl-encode", 0)}`;
   document.getElementById("s-more").addEventListener("click", (e) => openMenu(e.currentTarget, [
+    { icon: "check", label: "Sélectionner toutes les séries à traiter", disabled: !ss.some(s => s.n_candidates),
+      run: () => { ss.forEach(s => s.n_candidates && state.selSeries.add(s.series_slug)); renderSeries(); } },
+    { icon: "x", label: "Tout désélectionner", disabled: state.selSeries.size === 0,
+      run: () => { state.selSeries.clear(); renderSeries(); } },
+    "-",
     { icon: "trash", label: "Vider le cache séries", danger: true, run: () => clearCache("series") },
   ]));
   const sSort = document.getElementById("s-sort");
@@ -1004,87 +1024,176 @@ function renderSeries() {
   app.querySelectorAll("[data-ssort]").forEach(h => h.addEventListener("click", (e) => {
     e.stopPropagation(); applySort(state.seriesSort, h.dataset.ssort, renderSeries);
   }));
-  app.querySelectorAll(".srow").forEach(tr => tr.addEventListener("click", () => navigate("series", tr.dataset.slug)));
+  app.querySelectorAll("input[data-sslug]").forEach(c => {
+    c.addEventListener("click", (e) => e.stopPropagation());
+    c.addEventListener("change", () => {
+      c.checked ? state.selSeries.add(c.dataset.sslug) : state.selSeries.delete(c.dataset.sslug);
+      c.closest("tr, .mcard").classList.toggle("sel", c.checked);
+      updateSeriesListSum();
+    });
+  });
+  app.querySelectorAll(".srow").forEach(tr => tr.addEventListener("click", (e) => {
+    if (e.target.closest("input, button, a")) return;
+    navigate("series", tr.dataset.slug);
+  }));
+  bindSelectionBar();
+  document.getElementById("sl-encode").addEventListener("click", encodeSelectedSeries);
+  updateSeriesListSum();
 }
+// "12 à traiter · 3 en file · 20 ✓" (only the non-zero parts).
+function progressChips(x) {
+  const out = [];
+  if (x.n_candidates) out.push(`<span class="chip warn">${x.n_candidates} à traiter</span>`);
+  if (x.n_queued) out.push(`<span class="chip hdr">${x.n_queued} en file</span>`);
+  if (x.n_done) out.push(`<span class="chip good" title="Déjà réencodés">${x.n_done} ✓</span>`);
+  if (!out.length) out.push(`<span class="chip">rien à traiter</span>`);
+  const total = x.n_episodes ?? (x.episodes ? x.episodes.length : null);
+  if (total != null) out.push(`<span class="muted small">${plural(total, "ép.", "ép.")}</span>`);
+  return out.join("");
+}
+function updateSeriesListSum() {
+  const sel = state.series.filter(s => state.selSeries.has(s.series_slug));
+  const n = sel.reduce((a, s) => a + (s.n_candidates || 0), 0);
+  const gain = sel.reduce((a, s) => a + (s.est_gain_bytes || 0), 0);
+  const slugs = sel.map(s => s.series_slug);
+  const el = document.getElementById("sel-sum");
+  if (el) {
+    if (!sel.length) el.innerHTML = `<span class="muted">Coche des séries</span>`;
+    else {
+      const key = selEstKey(slugs);
+      el.innerHTML = `<strong>${plural(sel.length, "série")} · ${plural(n, "épisode")}</strong><span class="g">−${fmtBytes(gain)}</span> estimés<span class="sel-est" id="sel-est">${selEst.key === key ? selEst.html : ""}</span>`;
+    }
+  }
+  refreshSelEstimate(slugs, { series_slugs: slugs });
+  const btn = document.getElementById("sl-encode");
+  if (btn) { btn.disabled = n === 0; btn.textContent = `Encoder${n ? ` (${n})` : ""}`; }
+}
+async function encodeSelectedSeries() {
+  const sel = state.series.filter(s => state.selSeries.has(s.series_slug));
+  const n = sel.reduce((a, s) => a + (s.n_candidates || 0), 0);
+  if (!n) return;
+  if (!confirm(`Encoder ${plural(n, "épisode")} de ${plural(sel.length, "série")} (${codecLabel()}, ${state.profile}) ?`)) return;
+  try {
+    const r = await api("/api/jobs/batch", {
+      method: "POST",
+      body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit,
+                             series_slugs: sel.map(s => s.series_slug) }),
+    });
+    toast(`${plural(r.count, "épisode ajouté", "épisodes ajoutés")} à la file`);
+    state.selSeries.clear();
+    fetchJobs();
+    await loadSeries();
+    if (state.view === "series" && !state.openSeries) renderSeries();
+  } catch (e) { toast(e.message, true); }
+}
+
+// An episode that can still be enqueued.
+function epEligible(e) { return !e.excluded_reason && !e.reencoded && !e.in_queue; }
+function seasonKey(s, se) { return `${s.slug}|${se.season ?? "x"}`; }
 function renderSeriesDetail() {
   const s = state.openSeries;
   const allEps = s.seasons.flatMap(se => se.episodes);
   const maxGain = allEps.reduce((a, e) => Math.max(a, e.est_gain_bytes || 0), 0);
   const phone = isPhone();
+  const eligAll = allEps.filter(epEligible);
+  const allSeriesSel = eligAll.length > 0 && eligAll.every(e => state.selEpisodes.has(e.id));
+  const single = s.seasons.length === 1;  // a lone season is shown unfolded
 
   const seasons = s.seasons.map((se, idx) => {
-    const ids = se.episodes.map(e => e.id);
-    const allSel = ids.length > 0 && ids.every(id => state.selEpisodes.has(id));
-    let body;
-    if (phone) {
+    const open = single || state.openSeasons.has(seasonKey(s, se));
+    let body = "";
+    if (open && phone) {
       body = `<div class="cards">${se.episodes.map(e => {
         const sel = state.selEpisodes.has(e.id);
-        return `<div class="mcard ${sel ? "sel" : ""}" data-row>
-          <input type="checkbox" data-ep="${e.id}" ${sel ? "checked" : ""} aria-label="Sélectionner">
+        return `<div class="mcard compact ${sel ? "sel" : ""} ${epEligible(e) ? "" : "dim"}" data-row>
+          <input type="checkbox" data-ep="${e.id}" ${sel ? "checked" : ""} ${epEligible(e) ? "" : "disabled"} aria-label="Sélectionner">
           <div>
-            <div class="mc-title">${epLabel(e)} <span class="muted" style="font-weight:400">· ${fmtBytes(e.size_bytes)}</span></div>
-            <div class="mc-chips">${episodeStateBadge(e)}${codecBadge(e.vcodec)}<span class="chip">${resLabel(e.width, e.height)}</span>${typeBadge(e)}</div>
+            <div class="mc-title">${epLabel(e)} <span class="muted" style="font-weight:400">· ${fmtBytes(e.size_bytes)}${e.est_gain_bytes && epEligible(e) ? ` · <span class="gain-val">−${fmtBytes(e.est_gain_bytes)}</span>` : ""}</span></div>
+            <div class="mc-chips">${episodeStateBadge(e)}${codecBadge(e.vcodec)}<span class="chip">${resLabel(e.width, e.height)}</span></div>
           </div>
-          ${e.est_gain_bytes ? `<div class="mc-foot">${gainBar(e.est_gain_bytes, maxGain)}</div>` : ""}
         </div>`;
       }).join("")}</div>`;
-    } else {
+    } else if (open) {
       const eps = se.episodes.map(e => `
-        <tr class="${state.selEpisodes.has(e.id) ? "sel" : ""}" data-row>
-          <td style="width:40px"><input type="checkbox" data-ep="${e.id}" ${state.selEpisodes.has(e.id) ? "checked" : ""}></td>
+        <tr class="${state.selEpisodes.has(e.id) ? "sel" : ""} ${epEligible(e) ? "" : "dim"}" data-row>
+          <td style="width:40px"><input type="checkbox" data-ep="${e.id}" ${state.selEpisodes.has(e.id) ? "checked" : ""} ${epEligible(e) ? "" : "disabled"}></td>
           <td>${epLabel(e)}</td>
           <td class="cell-file" title="${esc(e.filename)}">${esc(e.filename)}</td>
-          <td>${typeBadge(e)}</td>
-          <td>${codecBadge(e.vcodec)}</td>
-          <td class="col-sec">${fmtRes(e.width, e.height)}</td>
+          <td>${codecBadge(e.vcodec)} <span class="chip">${resLabel(e.width, e.height)}</span></td>
           <td class="num">${fmtBytes(e.size_bytes)}</td>
-          <td class="num col-sec">${e.overhead_ratio ? e.overhead_ratio.toFixed(1) + "×" : "—"}</td>
-          <td>${gainBar(e.est_gain_bytes, maxGain)}</td>
+          <td>${epEligible(e) ? gainBar(e.est_gain_bytes, maxGain) : ""}</td>
           <td>${episodeStateBadge(e)}</td>
         </tr>`).join("");
       body = `<div class="table-wrap"><table>
-          <thead><tr><th></th><th>Ép.</th><th>Fichier</th><th>Type</th><th>Codec</th><th class="col-sec">Résolution</th>
-          <th class="num">Taille</th><th class="num col-sec">Surdébit</th><th>Gain</th><th>État</th></tr></thead>
+          <thead><tr><th></th><th>Ép.</th><th>Fichier</th><th>Vidéo</th>
+          <th class="num">Taille</th><th>Gain</th><th>État</th></tr></thead>
           <tbody>${eps}</tbody></table></div>`;
     }
+    const elig = se.episodes.filter(epEligible);
+    const nSel = elig.filter(e => state.selEpisodes.has(e.id)).length;
     return `
-      <div class="season">
-        <div class="shead">
-          <input type="checkbox" data-season-all="${idx}" ${allSel ? "checked" : ""} title="Tout cocher" aria-label="Tout cocher">
+      <div class="season ${open ? "" : "collapsed"}">
+        <div class="shead" data-season="${idx}">
+          <input type="checkbox" data-season-all="${idx}" ${elig.length && nSel === elig.length ? "checked" : ""}
+            ${elig.length ? "" : "disabled"} data-partial="${nSel > 0 && nSel < elig.length ? 1 : 0}"
+            aria-label="Sélectionner la saison" title="${elig.length ? `Les ${elig.length} épisodes à traiter` : "Rien à traiter"}">
+          ${single ? "" : `<span class="chev">▾</span>`}
           <span class="s-title">${se.season != null ? "Saison " + se.season : "Autres"}</span>
-          <span class="muted small">${se.n_candidates} à traiter · −${fmtBytes(se.est_gain_bytes)}</span>
-          <span class="spacer"></span>
-          <button class="btn ghost sm" data-cand="${idx}" ${se.n_candidates === 0 ? "disabled" : ""}>Cocher à traiter</button>
+          <span class="muted small">${fmtBytes(se.size_bytes)}${se.est_gain_bytes ? ` · <span class="gain-val">−${fmtBytes(se.est_gain_bytes)}</span>` : ""}</span>
+          <span class="s-chips">${progressChips(se)}</span>
         </div>
-        <div class="body">${body}</div>
+        ${open ? `<div class="body">${body}</div>` : ""}
       </div>`;
   }).join("");
 
+  const tot = (k) => s.seasons.reduce((a, se) => a + (se[k] || 0), 0);
   app.innerHTML = `
     <div class="page-head">
       <a class="btn ghost sm icon" href="${href("series")}" aria-label="Retour aux séries">${icon("back")}</a>
       <h2>${esc(s.series_title)}</h2>
     </div>
+    <div class="series-sum">
+      <label class="check-line"><input type="checkbox" id="series-all" ${allSeriesSel ? "checked" : ""} ${eligAll.length ? "" : "disabled"}>
+        <span>Toute la série <span class="muted">(${plural(eligAll.length, "épisode")} à traiter)</span></span></label>
+      <span class="muted small">${plural(s.seasons.length, "saison")} · ${fmtBytes(tot("size_bytes"))}${tot("n_queued") ? ` · ${tot("n_queued")} en file` : ""}${tot("n_done") ? ` · ${tot("n_done")} ✓` : ""}</span>
+      ${single ? "" : `<button class="btn ghost sm" id="seasons-toggle">${s.seasons.every(se => state.openSeasons.has(seasonKey(s, se))) ? "Tout replier" : "Tout déplier"}</button>`}
+    </div>
     ${seasons}
     ${selectionBar("", "s-encode", 0)}`;
 
+  app.querySelectorAll("input[data-partial='1']").forEach(cb => { cb.indeterminate = true; });
   bindSelectionBar();
   bindTypeBadges();
   bindRowToggle("[data-row]", "data-ep", (id, on, row) => {
     on ? state.selEpisodes.add(id) : state.selEpisodes.delete(id);
     row.classList.toggle("sel", on);
-    updateSeriesSum();
+    renderSeriesDetail();
   });
-  app.querySelectorAll("input[data-season-all]").forEach(cb => cb.addEventListener("change", () => {
-    const se = s.seasons[+cb.dataset.seasonAll];
-    for (const e of se.episodes) cb.checked ? state.selEpisodes.add(e.id) : state.selEpisodes.delete(e.id);
+  app.querySelectorAll("input[data-season-all]").forEach(cb => {
+    cb.addEventListener("click", (e) => e.stopPropagation());
+    cb.addEventListener("change", () => {
+      const se = s.seasons[+cb.dataset.seasonAll];
+      for (const e of se.episodes.filter(epEligible)) cb.checked ? state.selEpisodes.add(e.id) : state.selEpisodes.delete(e.id);
+      renderSeriesDetail();
+    });
+  });
+  app.querySelectorAll(".shead[data-season]").forEach(h => h.addEventListener("click", (e) => {
+    if (single || e.target.closest("input, button, a")) return;
+    const k = seasonKey(s, s.seasons[+h.dataset.season]);
+    state.openSeasons.has(k) ? state.openSeasons.delete(k) : state.openSeasons.add(k);
     renderSeriesDetail();
   }));
-  app.querySelectorAll("[data-cand]").forEach(b => b.addEventListener("click", () => {
-    const se = s.seasons[+b.dataset.cand];
-    for (const e of se.episodes) if (!e.excluded_reason && !e.reencoded) state.selEpisodes.add(e.id);
+  const all = document.getElementById("series-all");
+  all.addEventListener("change", () => {
+    for (const e of eligAll) all.checked ? state.selEpisodes.add(e.id) : state.selEpisodes.delete(e.id);
     renderSeriesDetail();
-  }));
+  });
+  const tog = document.getElementById("seasons-toggle");
+  if (tog) tog.addEventListener("click", () => {
+    const allOpen = s.seasons.every(se => state.openSeasons.has(seasonKey(s, se)));
+    s.seasons.forEach(se => allOpen ? state.openSeasons.delete(seasonKey(s, se)) : state.openSeasons.add(seasonKey(s, se)));
+    renderSeriesDetail();
+  });
   document.getElementById("s-encode").addEventListener("click", encodeSeriesSelection);
   updateSeriesSum();
 }
@@ -1105,6 +1214,7 @@ async function encodeSeriesSelection() {
   try {
     await encodeIds(ids, "épisode");
     state.selEpisodes = new Set();
+    await refreshSeriesDetail();  // the episodes now show "en file"
     renderSeriesDetail();
   } catch (e) { toast(e.message, true); }
 }

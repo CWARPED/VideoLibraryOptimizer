@@ -453,3 +453,51 @@ def test_estimate_endpoint_and_queue_estimate(client):
     assert r.json()["count"] == 0
     q = c.get("/api/jobs").json()
     assert q["estimate"]["finish_in_s"] == 0 and "parallel" in q["estimate"]
+
+
+def _add_episode(state, series, season, ep, *, excluded=None):
+    path = f"/lib/{series}/S{season:02d}E{ep:02d}.mkv"
+    probe = ProbeResult(
+        path=path, size_bytes=1_000_000_000, duration_s=1300.0, width=1920, height=1080,
+        fps=24.0, vcodec="h264", pix_fmt="yuv420p", is_hdr=False, is_dolby_vision=False,
+        video_bitrate_bps=8_000_000, overall_bitrate_bps=8_000_000, raw_json="{}",
+    )
+    mf = MediaFile(
+        id=None, path=path, size_bytes=1_000_000_000, mtime=1.0, probe=probe,
+        classification=Classification(kind=MediaKind.EPISODE, title=series, series_slug=series.lower(),
+                                      series_title=series, season=season, episode=ep),
+        score=ScoreResult(bpp_real=0.2, bpp_target=0.05, overhead_ratio=4.0,
+                          est_out_bytes=300_000_000, est_gain_bytes=700_000_000,
+                          score=60.0, excluded_reason=excluded),
+    )
+    return state.scan_repo.upsert(mf, 1.0)
+
+
+def test_encode_whole_series_skips_queued_and_ineligible(client):
+    c, state = client
+    state.job_manager.stop_after_current()  # keep jobs QUEUED, nothing starts
+    for ep in (1, 2):
+        _add_episode(state, "Alpha", 1, ep)
+    _add_episode(state, "Alpha", 2, 1, excluded="already efficient")
+    _add_episode(state, "Beta", 1, 1)
+    # One episode already queued on its own.
+    first = state.scan_repo.list_episodes("alpha")[0].id
+    assert c.post("/api/jobs/batch", json={"codec": "X265", "profile_name": "Light",
+                                           "file_ids": [first]}).json()["count"] == 1
+
+    body = {"codec": "X265", "profile_name": "Light", "series_slugs": ["alpha", "beta"]}
+    assert c.post("/api/jobs/estimate", json=body).json()["count"] == 2
+    assert c.post("/api/jobs/batch", json=body).json()["count"] == 2
+    assert c.post("/api/jobs/batch", json=body).status_code == 400  # all queued now
+
+    s = c.get("/api/series/alpha").json()
+    s1 = s["seasons"][0]
+    assert s1["n_queued"] == 2 and s1["n_candidates"] == 0 and s1["size_bytes"] == 2_000_000_000
+    assert all(e["in_queue"] for e in s1["episodes"])
+    listing = {x["series_slug"]: x for x in c.get("/api/series").json()["series"]}
+    assert listing["alpha"]["n_queued"] == 2 and listing["alpha"]["n_candidates"] == 0
+    assert listing["beta"]["n_queued"] == 1 and listing["beta"]["est_gain_bytes"] == 0
+    rescored = {x["series_slug"]: x for x in
+                c.get("/api/series?codec=X265&profile=Light").json()["series"]}
+    assert rescored["alpha"]["n_queued"] == 2  # (rescoring may revive the excluded one)
+    assert rescored["beta"]["est_gain_bytes"] == 0

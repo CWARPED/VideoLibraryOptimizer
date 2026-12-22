@@ -24,6 +24,7 @@ class BatchRequest(BaseModel):
     file_ids: list[int] = Field(default_factory=list)
     series_slug: str | None = None
     season: int | None = None
+    series_slugs: list[str] = Field(default_factory=list)  # several whole series
 
 
 class ProfileUpdate(BaseModel):
