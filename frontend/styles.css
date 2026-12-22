@@ -314,6 +314,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .job-group-title { font-weight: 600; word-break: break-word; }
 .job-group-count { font-size: 12px; }
 .job-group-chips { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; align-items: center; }
+.job-group.live { border-color: rgba(107, 155, 255, .55); box-shadow: inset 3px 0 0 var(--accent); }
+.job-group-live { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; padding-left: 24px; }
+.jgl-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.jgl-ep { font-weight: 600; min-width: 30px; font-variant-numeric: tabular-nums; }
+.jgl-row .progress { flex: 1; max-width: 360px; }
+.jgl-what { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .job-group-body { padding: 8px; background: var(--bg); border-top: 1px solid var(--line); }
 .job-group-body .job { margin-bottom: 6px; }
 .job-group-body .job:last-child { margin-bottom: 0; }

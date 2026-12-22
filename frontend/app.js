@@ -114,7 +114,7 @@ const state = {
   openSeries: null,      // {slug, ...} detail
   jobs: [],
   queuePaused: false,    // global queue pause (no new jobs start)
-  queueCollapsed: new Set(), // series/season group keys folded in the queue
+  queueExpanded: new Set(), // series/season groups unfolded in the queue (folded by default)
   openChecks: new Set(), // job ids whose validation details are expanded
   selMovies: new Set(),
   selEpisodes: new Set(), // episode file ids selected in the open series
@@ -1714,30 +1714,47 @@ function queueGroupKeys() {
   return [...counts.entries()].filter(([, n]) => n >= 2).map(([k]) => k);
 }
 
+// One line per episode being worked on, shown in the folded group header so
+// the block holding the current encode stands out without unfolding it.
+function groupLiveLine(jobsArr) {
+  const live = jobsArr.filter(j => RUNNING_STATES.includes(j.state));
+  if (!live.length) return "";
+  return `<div class="job-group-live">${live.map(j => {
+    const ep = parseEpisode(j.filename);
+    const pct = Math.round((j.progress || 0) * 100);
+    const what = j.state === "ENCODING" ? `${pct} %${j.eta_s != null ? ` · reste ${fmtDur(j.eta_s)}` : ""}` : stateLabel(j.state);
+    const bar = ["ENCODING", "PAUSED"].includes(j.state)
+      ? `<div class="progress ${j.state === "PAUSED" ? "paused" : ""}"><span style="width:${pct}%"></span></div>` : "";
+    return `<div class="jgl-row"><span class="jgl-ep">${ep ? "E" + String(ep.episode).padStart(2, "0") : ""}</span>${bar}<span class="jgl-what">${esc(what)}</span></div>`;
+  }).join("")}</div>`;
+}
 function groupCard(g) {
-  const collapsed = state.queueCollapsed.has(g.key);
+  const collapsed = !state.queueExpanded.has(g.key);
   const jobsArr = g.jobs.slice().sort((a, b) => a.episode - b.episode).map(e => e.job);
   const n = jobsArr.length;
   const cnt = states => jobsArr.filter(j => states.includes(j.state)).length;
   const nAwait = cnt(["AWAITING_CONFIRMATION"]);
-  const nActive = cnt(["QUEUED", "READY", ...RUNNING_STATES]);
+  const nRunning = cnt(RUNNING_STATES);
+  const nWaiting = cnt(["QUEUED", "READY"]);
   const nDone = cnt(["DONE"]);
   const nFail = cnt(["FAILED", "REJECTED", "CANCELLED"]);
   const gain = jobsArr.filter(j => j.state === "DONE").reduce((s, j) => s + (j.gain_bytes || 0), 0);
   const chips = [
-    nActive ? `<span class="chip hdr">${nActive} en cours</span>` : "",
+    nRunning ? `<span class="chip hdr">${nRunning} en cours</span>` : "",
+    nWaiting ? `<span class="chip">${nWaiting} en attente</span>` : "",
     nAwait ? `<span class="chip warn">${nAwait} à valider</span>` : "",
     nDone ? `<span class="chip good">${nDone} terminé${nDone > 1 ? "s" : ""}${gain ? ` · −${fmtBytes(gain)}` : ""}</span>` : "",
     nFail ? `<span class="chip bad">${nFail} échec${nFail > 1 ? "s" : ""}</span>` : "",
   ].join("");
   const body = collapsed ? "" : `<div class="job-group-body">${jobsArr.map(jobCard).join("")}</div>`;
-  return `<div class="job-group ${collapsed ? "collapsed" : ""}">
+  return `<div class="job-group ${collapsed ? "collapsed" : ""} ${nRunning ? "live" : ""}">
     <div class="job-group-head" data-group="${esc(g.key)}">
       <span class="chev">▾</span>
       <div class="job-group-title">${esc(g.series)} <span class="muted">· Saison ${g.season}</span></div>
       <span class="muted job-group-count">${plural(n, "épisode")}</span>
       <div class="job-group-chips">${chips}
         ${nAwait ? `<button class="btn good sm" data-group-confirm="${esc(g.key)}">${icon("check")}Valider (${nAwait})</button>` : ""}</div>
+      ${groupLiveLine(jobsArr)}
     </div>
     ${body}
   </div>`;
@@ -1753,7 +1770,7 @@ function renderQueue() {
   const nQueued = count(["QUEUED", "READY"]);
   const doneGain = jobs.filter(j => j.state === "DONE").reduce((s, j) => s + (j.gain_bytes || 0), 0);
   const groupKeys = queueGroupKeys();
-  const allSeriesCollapsed = groupKeys.length > 0 && groupKeys.every(k => state.queueCollapsed.has(k));
+  const allSeriesCollapsed = groupKeys.every(k => !state.queueExpanded.has(k));
   const paused = state.queuePaused;
 
   const header = `
@@ -1794,6 +1811,10 @@ function renderQueue() {
         order.push({ job: j });
       }
     }
+    // What is being encoded right now comes first, then the rest in list order.
+    const isLive = item => (item.job ? [item.job] : item.group.jobs.map(e => e.job))
+      .some(j => RUNNING_STATES.includes(j.state));
+    order.sort((a, b) => isLive(b) - isLive(a));
     app.innerHTML = header + order.map(item => {
       if (item.job) return jobCard(item.job);
       return item.group.jobs.length === 1 ? jobCard(item.group.jobs[0].job) : groupCard(item.group);
@@ -1811,8 +1832,8 @@ function renderQueue() {
   onClick("q-more", (e) => openMenu(e.currentTarget, [
     { icon: "fold", label: allSeriesCollapsed ? "Déplier les séries" : "Replier les séries", disabled: groupKeys.length === 0,
       run: () => {
-        if (allSeriesCollapsed) groupKeys.forEach(k => state.queueCollapsed.delete(k));
-        else groupKeys.forEach(k => state.queueCollapsed.add(k));
+        if (allSeriesCollapsed) groupKeys.forEach(k => state.queueExpanded.add(k));
+        else state.queueExpanded.clear();
         renderQueue();
       } },
     { icon: "broom", label: `Retirer les terminés (${nTerminal})`, disabled: nTerminal === 0,
@@ -1842,7 +1863,7 @@ function renderQueue() {
   // Series/season group headers: toggle fold; the confirm button acts on the group.
   app.querySelectorAll("[data-group]").forEach(h => h.addEventListener("click", () => {
     const key = h.getAttribute("data-group");
-    if (state.queueCollapsed.has(key)) state.queueCollapsed.delete(key); else state.queueCollapsed.add(key);
+    if (state.queueExpanded.has(key)) state.queueExpanded.delete(key); else state.queueExpanded.add(key);
     renderQueue();
   }));
   app.querySelectorAll("[data-group-confirm]").forEach(b => b.addEventListener("click", (ev) => {
