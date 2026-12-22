@@ -1,58 +1,25 @@
 """System stats: CPU %, memory, and best-effort CPU temperature.
 
-CPU load and memory come from ``psutil`` (reliable, in-process). CPU temperature
-on Windows is not exposed by psutil and the ACPI thermal zone is usually denied
-or meaningless (especially on Ryzen), so temperature is read best-effort from a
-**LibreHardwareMonitor / OpenHardwareMonitor** WMI namespace — available only
-when one of those tools is running. When none is present, temperature is ``None``
-and the UI simply shows it as unavailable.
+CPU load and memory come from ``psutil`` (reliable, in-process, every OS). The
+CPU temperature is OS-specific and read through :mod:`vlo.oscompat.sensors`;
+when no source is available it is ``None`` and the UI shows it as unavailable.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import subprocess
 import time
 
 import psutil
+
+from .oscompat.sensors import read_cpu_temperature
 
 logger = logging.getLogger("vlo.sys")
 
 _TEMP_TTL_OK = 6.0     # re-read cadence once a source is found
 _TEMP_TTL_MISS = 60.0  # back off when no source is present (avoid futile spawns)
 _temp_cache: dict = {"value": None, "source": None, "at": -1e9}
-
-_PS_TEMP = r"""
-$ErrorActionPreference='SilentlyContinue'
-foreach ($ns in @('LibreHardwareMonitor','OpenHardwareMonitor')) {
-  $s = Get-CimInstance -Namespace "root/$ns" -ClassName Sensor |
-       Where-Object { $_.SensorType -eq 'Temperature' -and $_.Name -like '*CPU*' }
-  if ($s) {
-    $v = $s | Where-Object { $_.Name -match 'Package|Tctl|Tdie' } | Select-Object -First 1
-    if (-not $v) { $v = $s | Sort-Object Value -Descending | Select-Object -First 1 }
-    Write-Output ('{0}|{1}' -f [math]::Round($v.Value,1), $ns)
-    break
-  }
-}
-"""
-
-
-def _read_temp_source() -> tuple[float | None, str | None]:
-    """Query a HardwareMonitor WMI namespace for a CPU temperature (or None)."""
-    try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_TEMP],
-            capture_output=True, text=True, timeout=8,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        lines = [ln.strip() for ln in (out.stdout or "").splitlines() if ln.strip()]
-        if lines:
-            val, _, src = lines[-1].partition("|")
-            return float(val), (src or "hwmonitor")
-    except Exception as exc:  # noqa: BLE001 - monitoring must never crash the app
-        logger.debug("temperature read failed: %s", exc)
-    return None, None
 
 
 def cpu_temperature() -> tuple[float | None, str | None]:
@@ -61,7 +28,7 @@ def cpu_temperature() -> tuple[float | None, str | None]:
     ttl = _TEMP_TTL_OK if _temp_cache["value"] is not None else _TEMP_TTL_MISS
     if now - _temp_cache["at"] < ttl:
         return _temp_cache["value"], _temp_cache["source"]
-    val, src = _read_temp_source()
+    val, src = read_cpu_temperature()
     _temp_cache.update(value=val, source=src, at=now)
     return val, src
 
@@ -70,8 +37,8 @@ def prime() -> None:
     """Prime psutil's cpu_percent so the first real sample isn't 0.0."""
     try:
         psutil.cpu_percent(interval=None)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 - monitoring must never crash the app
+        logger.debug("cpu_percent priming failed: %s", exc)
 
 
 def sample() -> dict:
@@ -99,6 +66,6 @@ async def broadcast_loop(broadcaster, interval: float = 2.0) -> None:
             broadcaster.publish({"type": "system", **data})
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("system stats sampling failed")
         await asyncio.sleep(interval)

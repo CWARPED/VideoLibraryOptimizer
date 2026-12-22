@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from pathlib import PurePath
+from pathlib import PurePosixPath
 
 from ..core.enums import MediaKind
 from ..core.models import Classification
@@ -89,7 +89,9 @@ def _season_from_folder(parent_name: str) -> int | None:
 
 def classify(path: str) -> Classification:
     """Classify a single file path. Pure: only inspects the path string."""
-    pp = PurePath(path)
+    # Accept both separators whatever the host OS: a library cached on Windows
+    # (``D:\Films\...``) and one scanned on Linux classify identically.
+    pp = PurePosixPath(path.replace("\\", "/"))
     stem = pp.stem
     parent = pp.parent.name
     grandparent = pp.parent.parent.name
@@ -136,11 +138,10 @@ def _episode_from_filename(
 ) -> Classification:
     prefix = stem[:match_start]
     series_title = _clean_title(prefix)
-    if not series_title:
-        # Pattern at the very start of the name; fall back to the parent folder,
-        # unless it's a season folder (then nothing useful is there).
-        if _season_from_folder(parent) is None and parent:
-            series_title = _clean_title(parent)
+    # Pattern at the very start of the name: fall back to the parent folder,
+    # unless it's a season folder (then nothing useful is there).
+    if not series_title and parent and _season_from_folder(parent) is None:
+        series_title = _clean_title(parent)
     series_title = series_title or "Unknown"
     return Classification(
         kind=MediaKind.EPISODE,

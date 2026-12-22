@@ -16,6 +16,8 @@ import subprocess
 import threading
 from pathlib import Path
 
+from ..oscompat import long_path, spawn_kwargs
+
 _TIME_RE = re.compile(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)")
 
 # Chunk size for the cancellable copy (8 MiB balances syscalls vs. cancel latency).
@@ -24,18 +26,6 @@ _COPY_CHUNK = 8 * 1024 * 1024
 
 class CopyCancelled(Exception):
     """Raised by :func:`copy_into` when the cancel event fires mid-copy."""
-
-
-def _long(path: Path) -> str:
-    """Windows long-path-safe string for shutil/os operations."""
-    s = str(path)
-    if os.name == "nt" and not s.startswith("\\\\?\\"):
-        abs = os.path.abspath(s)
-        if abs.__len__() >= 240:
-            if abs.startswith("\\\\"):  # UNC \\server\share -> \\?\UNC\server\share
-                return "\\\\?\\UNC\\" + abs[2:]
-            return "\\\\?\\" + abs
-    return s
 
 
 def copy_into(
@@ -49,7 +39,7 @@ def copy_into(
     """
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst = dst_dir / src.name
-    s, d = _long(src), _long(dst)
+    s, d = long_path(src), long_path(dst)
     try:
         with open(s, "rb", buffering=0) as fsrc, open(d, "wb", buffering=0) as fdst:
             while True:
@@ -93,16 +83,16 @@ def safe_replace(local_out: Path, original_path: Path, final_stem: str | None = 
     final = final_output_path(original_path, final_stem)
     tmp = final.with_name(final.stem + ".vlo-tmp.mkv")
 
-    shutil.copy2(_long(local_out), _long(tmp))
-    if os.path.getsize(_long(tmp)) != os.path.getsize(_long(local_out)):
-        os.remove(_long(tmp))
+    shutil.copy2(long_path(local_out), long_path(tmp))
+    if os.path.getsize(long_path(tmp)) != os.path.getsize(long_path(local_out)):
+        os.remove(long_path(tmp))
         raise OSError("size mismatch after copying output to destination")
 
-    os.replace(_long(tmp), _long(final))  # atomic; overwrites a same-named .mkv
+    os.replace(long_path(tmp), long_path(final))  # atomic; overwrites a same-named .mkv
 
     # If the source had a different container (e.g. .mp4), drop the old file.
     if original_path != final and original_path.exists():
-        os.remove(_long(original_path))
+        os.remove(long_path(original_path))
 
     return final
 
@@ -140,6 +130,7 @@ def _audio_end_blocking(ffmpeg_bin: str, path: str, timeout: float) -> float:
         proc = subprocess.run(
             args, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout, check=False,
+            **spawn_kwargs(),
         )
     except subprocess.TimeoutExpired:
         return 0.0
@@ -162,6 +153,7 @@ def _decode_check_blocking(ffmpeg_bin: str, path: str, timeout: float) -> bool:
         proc = subprocess.run(
             args, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout, check=False,
+            **spawn_kwargs(),
         )
     except subprocess.TimeoutExpired:
         return False

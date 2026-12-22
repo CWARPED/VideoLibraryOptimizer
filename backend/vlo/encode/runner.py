@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from ..core.errors import EncodeError
-from .kill_on_close import bind_process_lifetime
+from ..oscompat import bind_process_lifetime, spawn_kwargs
 
 
 @dataclass(slots=True)
@@ -87,6 +87,7 @@ class EncodeRunner:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            **spawn_kwargs(),
         )
         # Ensure ffmpeg dies with us (no orphan surviving a --reload/crash).
         job_handle = bind_process_lifetime(proc.pid)

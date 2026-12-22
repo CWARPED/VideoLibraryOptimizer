@@ -29,8 +29,8 @@ from ..core.models import Job, MediaFile, ProbeResult
 from ..encode.ffmpeg_cmd import build_encode_command, build_subtitle_mux_command
 from ..encode.profiles import params_for, resolve_encode_params
 from ..encode.runner import EncodeProgress, EncodeRunner
-from ..encode.suspend import resume_process, suspend_process
 from ..encode.validate import validate_output
+from ..oscompat import resume_process, suspend_process
 from ..storage.repo_jobs import JobsRepo
 from ..storage.repo_scan import ScanRepo
 from ..storage.repo_settings import SettingsRepo

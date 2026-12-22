@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from .. import ffmpeg_dist
 from ..core.models import EncodeProfile
 from ..metadata.keywords import DEFAULT_ANIMATION_KEYWORDS
+from ..oscompat import FFMPEG_DOWNLOAD_SUPPORTED
 from .common import get_state
 from .schemas import ProfileUpdate, SettingsUpdate
 
@@ -117,10 +118,13 @@ async def update_profile(name: str, update: ProfileUpdate, request: Request):
     return {"ok": True}
 
 
+_FFMPEG_UPDATE_SUPPORTED = FFMPEG_DOWNLOAD_SUPPORTED
+
+
 def _ffmpeg_info_blocking(ffmpeg: str) -> dict:
     """Gather ffmpeg version + remote release info (blocking subprocess/network)."""
     info = ffmpeg_dist.current_info(ffmpeg)
-    rel = ffmpeg_dist.latest_release()
+    rel = ffmpeg_dist.latest_release() if _FFMPEG_UPDATE_SUPPORTED else None
     update = None
     if info and info.get("build_date") and rel and rel.get("published_at"):
         remote = rel["published_at"][:10].replace("-", "")
@@ -133,6 +137,7 @@ def _ffmpeg_info_blocking(ffmpeg: str) -> dict:
         "build_date": info["build_date"] if info else None,
         "latest_published_at": rel["published_at"] if rel else None,
         "update_available": update,
+        "update_supported": _FFMPEG_UPDATE_SUPPORTED,
     }
 
 
@@ -147,6 +152,12 @@ async def ffmpeg_info(request: Request):
 @router.post("/ffmpeg/update")
 async def ffmpeg_update(request: Request):
     """Download the latest ffmpeg build (refused while an encode is running)."""
+    if not _FFMPEG_UPDATE_SUPPORTED:
+        raise HTTPException(
+            status_code=400,
+            detail="Sous Linux, ffmpeg vient du système : mets-le à jour avec ton "
+            "gestionnaire de paquets.",
+        )
     state = get_state(request)
     if state.job_manager.has_active():
         raise HTTPException(

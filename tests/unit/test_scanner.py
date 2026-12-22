@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from vlo.core.enums import Codec, JobState, MediaKind
@@ -169,6 +170,12 @@ def test_deleted_file_removed_from_cache(tmp_path: Path, db, clock):
 
 
 # --- delete_missing vs. job foreign keys --------------------------------
+def _lib(*parts: str) -> str:
+    """Absolute library path in the host OS's native form (D:\\... or /srv/...)."""
+    base = "D:\\" if os.name == "nt" else "/srv/"
+    return base + os.sep.join(parts)
+
+
 def _insert_media(repo: ScanRepo, path: str, now: float = 1.0) -> int:
     mf = MediaFile(
         id=None, path=path, size_bytes=1000, mtime=1.0,
@@ -236,9 +243,9 @@ def test_delete_missing_removes_rows_without_jobs(db):
 def test_delete_missing_scoped_to_root_keeps_other_folders(db):
     """Scanning one folder must never wipe the cache of another folder."""
     repo = ScanRepo(db)
-    fid_films = _insert_media(repo, r"D:\Films\gone.mkv")
-    fid_series = _insert_media(repo, r"D:\Series\kept.mkv")
-    removed = repo.delete_missing(present_paths=set(), root=r"D:\Films")
+    fid_films = _insert_media(repo, _lib("Films", "gone.mkv"))
+    fid_series = _insert_media(repo, _lib("Series", "kept.mkv"))
+    removed = repo.delete_missing(present_paths=set(), root=_lib("Films"))
     assert removed == 1
     assert repo.get_by_id(fid_films) is None
     assert repo.get_by_id(fid_series) is not None  # other root untouched
@@ -247,8 +254,8 @@ def test_delete_missing_scoped_to_root_keeps_other_folders(db):
 def test_delete_missing_root_scope_is_not_a_prefix_match(db):
     """D:\\Films must not swallow D:\\Films HD (path prefix != folder)."""
     repo = ScanRepo(db)
-    fid = _insert_media(repo, r"D:\Films HD\kept.mkv")
-    removed = repo.delete_missing(present_paths=set(), root=r"D:\Films")
+    fid = _insert_media(repo, _lib("Films HD", "kept.mkv"))
+    removed = repo.delete_missing(present_paths=set(), root=_lib("Films"))
     assert removed == 0
     assert repo.get_by_id(fid) is not None
 
@@ -266,8 +273,10 @@ def test_list_all_returns_every_cached_row(tmp_path: Path, db, clock):
 def test_record_scan_root_upsert_and_list(db):
     repo = ScanRepo(db)
     assert repo.list_scan_roots() == []
-    repo.record_scan_root(r"D:\Films", now=1.0, total=5)
-    repo.record_scan_root(r"d:\films\ ".strip(), now=2.0, total=7)  # same root, normalised
+    repo.record_scan_root(_lib("Films"), now=1.0, total=5)
+    # Same root, normalised: trailing separator (and case on Windows).
+    same = _lib("films") if os.name == "nt" else _lib("Films")
+    repo.record_scan_root(same + os.sep, now=2.0, total=7)
     roots = repo.list_scan_roots()
     assert len(roots) == 1
     assert roots[0]["last_total"] == 7

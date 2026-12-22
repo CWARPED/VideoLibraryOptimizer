@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -96,33 +97,39 @@ def test_scan_cancel_by_id(client):
     assert c.post("/api/scan/cancel/nope").status_code == 404
 
 
+def _lib(*parts: str) -> str:
+    """Absolute library path in the host OS's native form (D:\\... or /srv/...)."""
+    base = "D:\\" if os.name == "nt" else "/srv/"
+    return base + os.sep.join(parts)
+
+
 def test_files_flat_listing_with_categories_and_roots(client):
     c, state = client
-    _add_movie(state, r"D:\Films\Candidate.mkv")
-    _add_movie(state, r"D:\Films\Efficient.mkv", excluded="already efficient")
-    _add_movie(state, r"D:\Films\DoVi.mkv", excluded="dolby vision source")
-    _add_movie(state, r"D:\Autre\Done.mkv", reencoded=True)
-    state.scan_repo.record_scan_root(r"D:\Films", now=1.0, total=3)
+    _add_movie(state, _lib("Films", "Candidate.mkv"))
+    _add_movie(state, _lib("Films", "Efficient.mkv"), excluded="already efficient")
+    _add_movie(state, _lib("Films", "DoVi.mkv"), excluded="dolby vision source")
+    _add_movie(state, _lib("Autre", "Done.mkv"), reencoded=True)
+    state.scan_repo.record_scan_root(_lib("Films"), now=1.0, total=3)
 
     files = {f["path"]: f for f in c.get("/api/files").json()["files"]}
     assert len(files) == 4
-    assert files[r"D:\Films\Candidate.mkv"]["category"] == "candidate"
-    assert files[r"D:\Films\Efficient.mkv"]["category"] == "efficient"
-    assert files[r"D:\Films\DoVi.mkv"]["category"] == "excluded"
-    assert files[r"D:\Autre\Done.mkv"]["category"] == "reencoded"
+    assert files[_lib("Films", "Candidate.mkv")]["category"] == "candidate"
+    assert files[_lib("Films", "Efficient.mkv")]["category"] == "efficient"
+    assert files[_lib("Films", "DoVi.mkv")]["category"] == "excluded"
+    assert files[_lib("Autre", "Done.mkv")]["category"] == "reencoded"
     # Root matching: files under the recorded root get its display path.
-    assert files[r"D:\Films\Candidate.mkv"]["root"] == r"D:\Films"
-    assert files[r"D:\Autre\Done.mkv"]["root"] is None
+    assert files[_lib("Films", "Candidate.mkv")]["root"] == _lib("Films")
+    assert files[_lib("Autre", "Done.mkv")]["root"] is None
 
 
 def test_scans_lists_persisted_roots(client):
     c, state = client
     assert c.get("/api/scans").json() == {"scans": []}
-    state.scan_repo.record_scan_root(r"D:\Films", now=1.0, total=10)
-    state.scan_repo.record_scan_root(r"D:\Films", now=2.0, total=12)  # upsert
+    state.scan_repo.record_scan_root(_lib("Films"), now=1.0, total=10)
+    state.scan_repo.record_scan_root(_lib("Films"), now=2.0, total=12)  # upsert
     scans = c.get("/api/scans").json()["scans"]
     assert len(scans) == 1
-    assert scans[0]["display_path"] == r"D:\Films"
+    assert scans[0]["display_path"] == _lib("Films")
     assert scans[0]["last_total"] == 12
     assert scans[0]["last_scanned_at"] == 2.0
     assert scans[0]["first_scanned_at"] == 1.0
@@ -281,7 +288,7 @@ def test_queue_clear_and_delete(client):
 
 
 def test_content_resolver_respects_manual_and_keyword(client):
-    c, state = client
+    _c, state = client
     from vlo.core.models import Classification
     # Manual override on an existing row must be preserved (no TMDB key set).
     fid = _add_movie(state, "/lib/Forced.mkv")
@@ -360,6 +367,8 @@ def test_logs_endpoint(client):
 def test_ffmpeg_info(client, monkeypatch):
     c, _ = client
     from vlo import ffmpeg_dist
+    from vlo.api import routes_settings
+    monkeypatch.setattr(routes_settings, "_FFMPEG_UPDATE_SUPPORTED", True)
     monkeypatch.setattr(ffmpeg_dist, "current_info", lambda p: {"version": "n7.1", "build_date": "20260101"})
     monkeypatch.setattr(ffmpeg_dist, "latest_release", lambda: {"published_at": "2026-06-04T00:00:00Z", "tag": "latest"})
     monkeypatch.setattr(ffmpeg_dist, "update_available", lambda p: True)
@@ -371,9 +380,29 @@ def test_ffmpeg_info(client, monkeypatch):
 
 def test_ffmpeg_update_refused_while_encoding(client, monkeypatch):
     c, state = client
+    from vlo.api import routes_settings
+    monkeypatch.setattr(routes_settings, "_FFMPEG_UPDATE_SUPPORTED", True)
     monkeypatch.setattr(state.job_manager, "has_active", lambda: True)
     r = c.post("/api/ffmpeg/update")
     assert r.status_code == 409
+
+
+def test_ffmpeg_system_managed_off_windows(client, monkeypatch):
+    """Outside Windows ffmpeg comes from the system: no remote check, no update."""
+    c, _ = client
+    from vlo import ffmpeg_dist
+    from vlo.api import routes_settings
+    monkeypatch.setattr(routes_settings, "_FFMPEG_UPDATE_SUPPORTED", False)
+    monkeypatch.setattr(ffmpeg_dist, "current_info", lambda p: {"version": "7.1", "build_date": None})
+
+    def no_network():
+        raise AssertionError("must not query BtbN off Windows")
+
+    monkeypatch.setattr(ffmpeg_dist, "latest_release", no_network)
+    d = c.get("/api/ffmpeg").json()
+    assert d["update_supported"] is False
+    assert d["update_available"] is None
+    assert c.post("/api/ffmpeg/update").status_code == 400
 
 
 def test_pause_resume_invalid_state_returns_409(client):

@@ -69,11 +69,32 @@ def create_app(state: AppState | None = None) -> FastAPI:
 app = create_app()
 
 
-def run() -> None:
-    """Entry point for the ``vlo`` console script."""
+def run(argv: list[str] | None = None) -> None:
+    """Entry point shared by every launcher (``vlo``, start.sh, start.bat...).
+
+    Same behaviour on every OS: warn if ffmpeg is missing, optionally open the
+    browser, then serve. Never ``--reload``: a reload during an encode would kill
+    ffmpeg mid-file.
+    """
+    import argparse
+    import threading
+    import webbrowser
+
     import uvicorn
 
+    parser = argparse.ArgumentParser(prog="vlo", description="VideoLibraryOptimizer")
+    parser.add_argument("--open-browser", action="store_true",
+                        help="ouvrir l'interface dans le navigateur au démarrage")
+    args = parser.parse_args(argv)
+
     s = get_settings()
+    url = f"http://{s.host}:{s.port}"
+    ffmpeg, ffprobe = s.resolve_binaries()
+    if not (Path(ffmpeg).is_file() and Path(ffprobe).is_file()):
+        print("[VLO] ATTENTION : ffmpeg/ffprobe introuvable (l'encodage échouera).")
+    print(f"[VLO] Démarrage sur {url} — Ctrl+C pour arrêter.")
+    if args.open_browser:
+        threading.Timer(2.0, webbrowser.open, args=(url,)).start()
     uvicorn.run("vlo.main:app", host=s.host, port=s.port, reload=False)
 
 

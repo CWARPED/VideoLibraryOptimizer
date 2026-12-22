@@ -28,11 +28,12 @@ les réencoder en **léger mais qualitatif** (4K/HD *light*) en toute sécurité
   et le **gain de place total cumulé** est affiché dans la barre de menu.
 
 > Interface web locale, mono-utilisateur, pensée pour tourner sur la machine qui
-> encode (testé sur Ryzen 9 9950X3D).
+> encode. Fonctionne sous **Windows** et **Linux** (testé sur Ryzen 9 9950X3D).
 
 ## Fonctionnalités
 
-- **Scan récursif** d'un chemin (chemins NAS UNC `\\serveur\partage` supportés),
+- **Scan récursif** d'un chemin (NAS : chemin UNC `\\serveur\partage` sous Windows,
+  dossier monté — SMB/NFS — sous Linux),
   avec cache (un fichier inchangé n'est pas ré-analysé). **Plusieurs dossiers en
   parallèle** (une carte de progression par scan), **analyse ffprobe multi-thread**
   (nombre de workers réglable — utile sur NAS), et **nettoyage du cache limité au
@@ -79,9 +80,12 @@ les réencoder en **léger mais qualitatif** (4K/HD *light*) en toute sécurité
 - **Python ≥ 3.11**
 - **ffmpeg / ffprobe** compilés avec `libx265` **et** `libsvtav1`, accessibles via
   le `PATH` (ou configurés via `VLO_FFMPEG_PATH` / `VLO_FFPROBE_PATH`).
-  Vérifier : `ffmpeg -hide_banner -encoders | findstr "libx265 libsvtav1"`
-  (builds [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) « full » ou
-  [BtbN](https://github.com/BtbN/FFmpeg-Builds) sur Windows).
+  Vérifier : `ffmpeg -hide_banner -encoders | findstr "libx265 libsvtav1"` (Windows)
+  ou `| grep -E "libx265|libsvtav1"` (Linux).
+  - Windows : builds [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) « full » ou
+    [BtbN](https://github.com/BtbN/FFmpeg-Builds).
+  - Linux : le paquet `ffmpeg` de la distribution (Fedora : RPM Fusion ; la plupart
+    des distributions l'incluent avec x265 et SVT-AV1).
 - **Optionnel** : une clé API **TMDB** gratuite ([themoviedb.org](https://www.themoviedb.org/))
   pour la détection automatique animation/anime.
 
@@ -92,19 +96,34 @@ les réencoder en **léger mais qualitatif** (4K/HD *light*) en toute sécurité
 Double-clic sur **`start.bat`** : il crée l'environnement Python au premier
 lancement, installe les dépendances, démarre le serveur et ouvre le navigateur.
 
+### Le plus simple (Linux)
+
+```bash
+./start.sh
+```
+
+Même comportement que `start.bat` : environnement Python créé au premier
+lancement, puis serveur + navigateur.
+
 ### Manuel
 
-```powershell
+```bash
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m uvicorn vlo.main:app --host 127.0.0.1 --port 8077
-# puis ouvrir http://127.0.0.1:8077
+.venv/bin/python -m pip install -e ".[dev]"        # Windows : .\.venv\Scripts\python.exe
+.venv/bin/python -m vlo.main --open-browser         # http://127.0.0.1:8077
 ```
+
+Les lanceurs (`start.bat`, `start.sh`, paquet portable) ne font que préparer
+l'environnement : le démarrage lui-même (vérification de ffmpeg, ouverture du
+navigateur, serveur) est le même code Python sur tous les systèmes
+(`vlo.main:run`).
 
 ## Distribution portable (zéro installation)
 
 Pour un utilisateur sans Python ni ffmpeg : un paquet autonome qui s'extrait
 n'importe où et se lance par double-clic.
+
+Paquet **Windows uniquement** (sous Linux, `./start.sh` suffit).
 
 **Pour l'utilisateur final** : extraire le zip, double-clic sur **`start.bat`**.
 Au tout premier lancement, ffmpeg est **téléchargé automatiquement** (une seule
@@ -152,6 +171,9 @@ chemin (anime, animation, dessin animé, manga…). Toujours corrigeable manuell
 ```
 backend/vlo/
   config.py            Réglages (env VLO_*)
+  oscompat/            TOUT le code propre à Windows / Linux (pause, arrêt de ffmpeg
+                       si l'app meurt, chemins longs, température CPU) — le reste
+                       du code est commun aux deux systèmes
   core/                Modèles, enums, erreurs
   probe/               ffprobe + parsing (bitrate vidéo, HDR/DV, pistes, couleur)
   scan/                Walk récursif + cache, classifier films/séries
@@ -168,11 +190,19 @@ frontend/              UI web (vanilla JS) : Scan / Films / Séries / Carte / Fi
 
 ## Développement & tests
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest                      # tout (unitaires + intégration)
-.\.venv\Scripts\python.exe -m pytest -m "not integration" # sans ffmpeg
-.\.venv\Scripts\ruff.exe check backend tests              # lint
+```bash
+.venv/bin/python -m pytest                       # tout (unitaires + intégration)
+.venv/bin/python -m pytest -m "not integration"  # sans ffmpeg
+.venv/bin/ruff check backend tests               # lint
 ```
+
+(Windows : `.\.venv\Scripts\python.exe` / `.\.venv\Scripts\ruff.exe`.) Les tests
+propres à un système (Job Object Windows, `SIGSTOP`/`PR_SET_PDEATHSIG` Linux) sont
+automatiquement ignorés sur l'autre.
+
+**Règle de maintenance** : ne jamais tester `os.name` / `sys.platform` hors de
+`vlo/oscompat/`. Si un comportement doit différer, ajouter une fonction dans
+`oscompat` avec les deux implémentations côte à côte.
 
 Les tests d'intégration génèrent de vrais clips via `ffmpeg lavfi` et exercent le
 pipeline complet (encode x265 **et** AV1, validation, remplacement) — y compris

@@ -302,8 +302,8 @@ function renderScan() {
     <h2>Scanner la bibliothèque</h2>
     <div class="panel">
       <label class="field">
-        <span>Chemin racine (les sous-dossiers sont parcourus récursivement — NAS supporté, ex. \\\\nas\\films)</span>
-        <input type="text" id="scan-path" placeholder="D:\\Films  ou  \\\\nas\\media" />
+        <span>Chemin racine (sous-dossiers inclus — NAS supporté : partage Windows ou dossier monté sous Linux)</span>
+        <input type="text" id="scan-path" placeholder="D:\\Films  ·  \\\\nas\\media  ·  /mnt/nas/films" />
       </label>
       <div class="row">
         <label class="muted"><input type="checkbox" id="scan-force" /> Forcer la ré-analyse (ignorer le cache)</label>
@@ -1808,8 +1808,11 @@ async function loadFfmpegInfo() {
   el.textContent = "Chargement…";
   let d;
   try { d = await api("/api/ffmpeg"); } catch (e) { el.textContent = "Erreur : " + e.message; return; }
+  const btn = document.getElementById("ff-update");
+  if (btn) btn.hidden = d.update_supported === false;
   let status;
   if (!d.version) status = `<span class="chip bad">❌ ffmpeg introuvable</span>`;
+  else if (d.update_supported === false) status = `<span class="chip good">✅ ffmpeg du système</span>`;
   else if (d.update_available === true) status = `<span class="chip warn">⬆️ mise à jour disponible</span>`;
   else if (d.update_available === false) status = `<span class="chip good">✅ à jour</span>`;
   else status = `<span class="chip">⚠️ vérification impossible (hors-ligne)</span>`;
