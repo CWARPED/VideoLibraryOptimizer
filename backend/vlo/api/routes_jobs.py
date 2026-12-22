@@ -98,6 +98,7 @@ async def stop_all_jobs(request: Request):
 async def confirm_job(job_id: int, request: Request):
     state = get_state(request)
     mgr = state.job_manager
+    state.preview.stop_job(job_id)  # release the files before they move
     try:
         job = await mgr.confirm(job_id)
     except (ValueError, SourceChangedError) as exc:
@@ -156,7 +157,9 @@ async def empty_trash(request: Request):
 
 @router.post("/jobs/{job_id}/reject")
 async def reject_job(job_id: int, request: Request):
-    mgr = get_state(request).job_manager
+    state = get_state(request)
+    mgr = state.job_manager
+    state.preview.stop_job(job_id)  # release the files before they are deleted
     try:
         mgr.reject(job_id)
     except ValueError as exc:
@@ -166,6 +169,7 @@ async def reject_job(job_id: int, request: Request):
 
 @router.post("/jobs/{job_id}/cancel")
 async def cancel_job(job_id: int, request: Request):
+    get_state(request).preview.stop_job(job_id)
     get_state(request).job_manager.cancel(job_id)
     return {"ok": True}
 

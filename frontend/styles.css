@@ -441,6 +441,51 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 /* ==========================================================================
    Responsive
    ========================================================================== */
+/* ---------- preview (play an encode / compare frames) ------------------- */
+.pv-head { flex-wrap: nowrap; align-items: flex-start; }
+.pv-title { font-weight: 650; word-break: break-word; line-height: 1.35; }
+.pv-head .gain { color: var(--good); font-weight: 650; margin-left: 4px; }
+.seg { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: var(--radius-sm);
+  padding: 3px; gap: 3px; margin-bottom: 12px; max-width: 100%; }
+.seg button { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--muted);
+  font: 500 14px/1.1 inherit; padding: 7px 12px; border-radius: 6px; cursor: pointer; min-height: calc(var(--tap) - 4px); white-space: nowrap; }
+.seg button svg { width: 15px; height: 15px; }
+.seg button.on { background: var(--panel-3); color: var(--text); }
+.seg.small-seg button { font-size: 13px; padding: 5px 10px; }
+.pv-player { position: relative; background: #000; border-radius: var(--radius); overflow: hidden; aspect-ratio: 16 / 9; max-height: 70vh; width: 100%; }
+.pv-player video { width: 100%; height: 100%; display: block; background: #000; }
+.pv-player:fullscreen { border-radius: 0; aspect-ratio: auto; }
+.pv-loading { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,.65);
+  color: #fff; padding: 8px 14px; border-radius: 999px; font-size: 13px; pointer-events: none; white-space: nowrap; }
+.pv-controls { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+.pv-controls input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); height: var(--tap); }
+.pv-controls .btn.icon { flex: 0 0 auto; font-size: 13px; font-weight: 600; }
+.pv-time { font-variant-numeric: tabular-nums; font-size: 13px; white-space: nowrap; }
+.pv-tracks { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.pv-tracks select { width: 100%; }
+.pv-note { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 4px 0 14px; }
+.pv-note.warn { color: var(--warn); background: var(--warn-soft); border-radius: var(--radius-sm); padding: 8px 10px; }
+.pv-note a { color: inherit; text-decoration: underline; }
+.pv-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+.pv-cmp-bar { margin-bottom: 10px; }
+.pv-cmp-bar .seg { margin-bottom: 0; }
+.cmp-wrap { position: relative; background: #000; border-radius: var(--radius); overflow: auto; max-height: 75vh;
+  -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.cmp-stage { position: relative; width: 100%; user-select: none; -webkit-user-select: none; }
+.zoom-fit .cmp-stage { max-width: calc(75vh * var(--ar, 1.78)); margin: 0 auto; }
+.zoom-fit.cmp-wrap { overflow: hidden; }
+.cmp-stage img { display: block; width: 100%; height: auto; min-height: 120px; }
+.cmp-top { position: absolute; inset: 0; }
+.cmp-line { position: absolute; top: 0; width: 2px; margin-left: -1px; background: rgba(255,255,255,.85);
+  box-shadow: 0 0 0 1px rgba(0,0,0,.4); pointer-events: none; }
+.cmp-handle { position: absolute; top: 50%; transform: translateY(-50%); display: block; width: 36px; height: 36px; margin-left: -17px; border-radius: 50%;
+  background: rgba(255,255,255,.92); box-shadow: 0 2px 8px rgba(0,0,0,.5); pointer-events: auto; cursor: ew-resize; touch-action: none; }
+@media (pointer: coarse) { .cmp-handle { width: 44px; height: 44px; margin-left: -21px; } }
+.cmp-handle::before { content: "‹ ›"; position: absolute; inset: 0; display: grid; place-items: center; color: #111; font-weight: 700; font-size: 15px; letter-spacing: 2px; }
+.cmp-tag { position: absolute; top: 8px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 999px; pointer-events: none; }
+.cmp-tag.left { left: 8px; } .cmp-tag.right { right: 8px; }
+.cmp-box { position: relative; }
+
 @media (max-width: 1600px) {
   .sysmon .sysmon-bar, #ws-label { display: none; }
   .gain-total .gt-long { display: none; }

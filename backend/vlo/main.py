@@ -16,6 +16,7 @@ from .api import (
     routes_jobs,
     routes_library,
     routes_logs,
+    routes_preview,
     routes_scan,
     routes_settings,
     routes_system,
@@ -57,6 +58,7 @@ def create_app(state: AppState | None = None) -> FastAPI:
     app.include_router(routes_scan.router)
     app.include_router(routes_library.router)
     app.include_router(routes_jobs.router)
+    app.include_router(routes_preview.router)
     app.include_router(routes_settings.router)
     app.include_router(routes_logs.router)
     app.include_router(routes_system.router)

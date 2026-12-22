@@ -83,6 +83,7 @@ const ICON_PATHS = {
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/>',
   broom: '<path d="M14 4 9 14M5 20l4-6 6 3-2 3z"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
 function icon(name, cls = "") {
@@ -319,7 +320,9 @@ const NAV = [
   { view: "logs", label: "Logs", icon: "logs" },
   { view: "settings", label: "Réglages", icon: "settings" },
 ];
-const VIEWS = new Set(NAV.map(n => n.view));
+const VIEWS = new Set([...NAV.map(n => n.view), "preview"]);
+// Sub-pages highlight their parent tab.
+function navView() { return state.view === "preview" ? "queue" : state.view; }
 function href(view, param) { return `#/${view}${param ? "/" + encodeURIComponent(param) : ""}`; }
 function navigate(view, param) {
   const h = href(view, param);
@@ -328,10 +331,10 @@ function navigate(view, param) {
 function renderNav() {
   const badge = n => n.badge ? ` <span class="badge q-badge hidden">0</span>` : "";
   document.getElementById("tabs").innerHTML = NAV.map(n =>
-    `<a class="tab ${state.view === n.view ? "active" : ""}" href="${href(n.view)}" title="${n.label}">${icon(n.icon)}<span class="${n.short ? "t-long" : ""}">${n.label}</span>${n.short ? `<span class="t-short">${n.short}</span>` : ""}${badge(n)}</a>`).join("");
-  const moreActive = !NAV.find(n => n.view === state.view && n.phone);
+    `<a class="tab ${navView() === n.view ? "active" : ""}" href="${href(n.view)}" title="${n.label}">${icon(n.icon)}<span class="${n.short ? "t-long" : ""}">${n.label}</span>${n.short ? `<span class="t-short">${n.short}</span>` : ""}${badge(n)}</a>`).join("");
+  const moreActive = !NAV.find(n => n.view === navView() && n.phone);
   document.getElementById("bottomnav").innerHTML = NAV.filter(n => n.phone).map(n =>
-    `<a class="bnav-item ${state.view === n.view ? "active" : ""}" href="${href(n.view)}">${icon(n.icon)}<span>${n.short || n.label}</span>${badge(n)}</a>`).join("") +
+    `<a class="bnav-item ${navView() === n.view ? "active" : ""}" href="${href(n.view)}">${icon(n.icon)}<span>${n.short || n.label}</span>${badge(n)}</a>`).join("") +
     `<button class="bnav-item ${moreActive ? "active" : ""}" id="bnav-more" type="button">${icon("more")}<span>Plus</span></button>`;
   document.getElementById("bnav-more").addEventListener("click", openMoreSheet);
   refreshQueueBadge();
@@ -357,10 +360,12 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeShe
 
 async function route() {
   const [, view, param] = (location.hash || "").split("/");
-  const v = VIEWS.has(view) ? view : (LS.get("view", "scan"));
+  let v = VIEWS.has(view) ? view : (LS.get("view", "scan"));
+  if (v === "preview" && !param) v = "queue";
   const changed = v !== state.view;
+  if (state.view === "preview") pvStop();  // leaving or reloading: close the stream
   state.view = v;
-  LS.set("view", v);
+  if (v !== "preview") LS.set("view", v);
   closeSheet(); closeMenus();
   renderNav();
   if (v === "series") {
@@ -369,6 +374,10 @@ async function route() {
       try { state.openSeries = await api(`/api/series/${encodeURIComponent(slug)}?${cp()}`); state.selEpisodes = new Set(); }
       catch (e) { toast(e.message, true); state.openSeries = null; }
     } else if (!slug) state.openSeries = null;
+  }
+  if (v === "preview") {
+    if (changed) window.scrollTo(0, 0);
+    return openPreview(+param);
   }
   render();
   if (changed) window.scrollTo(0, 0);
@@ -446,6 +455,7 @@ function render() {
   if (state.view === "queue") return renderQueue();
   if (state.view === "logs") return renderLogs();
   if (state.view === "settings") return renderSettings();
+  if (state.view === "preview") return renderPreview();
 }
 
 // ---------- shared encode controls ----------
@@ -1889,7 +1899,8 @@ function jobCard(j) {
   } else if (j.state === "AWAITING_CONFIRMATION") {
     body = (j.error_message ? `<div class="err-box" style="margin-bottom:8px">${esc(j.error_message)}</div>` : "")
       + validationBlock(j);
-    actions = `<button class="btn good sm" data-act="confirm">${icon("check")}Valider et remplacer</button>
+    actions = `<a class="btn ghost sm" href="${href("preview", j.id)}">${icon("play")}Aperçu</a>
+      <button class="btn good sm" data-act="confirm">${icon("check")}Valider et remplacer</button>
       <button class="btn bad sm" data-act="reject">Rejeter</button>`;
   } else if (j.state === "FAILED") {
     body = `<div class="err-box">${esc(j.error_message || "échec")}</div>`;
@@ -1969,6 +1980,331 @@ async function jobAction(id, act) {
     if (act === "resume") toast("Encodage repris");
     fetchJobs();
   } catch (e) { toast(e.message, true); }
+}
+
+// ---------- PREVIEW (check an encode before replacing) ----------
+// Route #/preview/<jobId>. "Lecture" streams the file through the server
+// (fragmented MP4, restarted at each seek); "Comparer" shows the same frame of
+// the original and of the encode, lossless PNG, with a draggable curtain.
+const pv = { id: null, info: null, tab: "play", which: "out", audio: 0, sub: -1, mode: null,
+             start: 0, t: 0, zoom: "fit", cmpT: null, wipe: 50, seeking: false };
+
+function pvStop() {
+  const v = document.getElementById("pv-video");
+  if (v) { v.pause(); v.removeAttribute("src"); v.load(); }  // closes the server stream
+}
+function fmtClock(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0");
+}
+const LANGS = { fre: "Français", fra: "Français", fr: "Français", eng: "Anglais", en: "Anglais", ger: "Allemand",
+  deu: "Allemand", spa: "Espagnol", ita: "Italien", jpn: "Japonais", por: "Portugais", und: "" };
+function trackLabel(t, i, kind) {
+  const lang = t.language ? (LANGS[t.language] ?? t.language) : "";
+  const codec = { hdmv_pgs_subtitle: "PGS", dvd_subtitle: "VobSub", subrip: "SRT", ass: "ASS", ac3: "AC3", eac3: "E-AC3",
+    dts: "DTS", truehd: "TrueHD", aac: "AAC", opus: "Opus", flac: "FLAC" }[t.codec] || (t.codec || "").toUpperCase();
+  const ch = kind === "audio" && t.channels ? ` ${t.channels > 2 ? (t.channels - 1) + ".1" : t.channels === 2 ? "stéréo" : "mono"}` : "";
+  const bits = [lang || `Piste ${i + 1}`, codec + ch];
+  if (t.title) bits.push(t.title);
+  if (t.forced) bits.push("forcés");
+  return bits.filter(Boolean).join(" · ");
+}
+// Can this browser decode the file's video as is (no re-encode)?
+function browserPlays(v) {
+  const hi = v.bit_depth > 8;
+  const types = {
+    hevc: hi ? 'video/mp4; codecs="hvc1.2.4.L153.B0"' : 'video/mp4; codecs="hvc1.1.6.L153.B0"',
+    av1: `video/mp4; codecs="av01.0.12M.${hi ? "10" : "08"}"`,
+    h264: hi ? null : 'video/mp4; codecs="avc1.640033"',
+    vp9: `video/mp4; codecs="vp09.00.51.${hi ? "10" : "08"}"`,
+  };
+  const t = types[v.codec];
+  if (!t) return false;
+  if (window.MediaSource && MediaSource.isTypeSupported) return MediaSource.isTypeSupported(t);
+  return document.createElement("video").canPlayType(t) !== "";
+}
+function pvFile() { return pv.info[pv.which]; }
+function pvCodecName(v) { return ({ hevc: "HEVC", av1: "AV1", h264: "H.264", vp9: "VP9", mpeg2video: "MPEG-2" }[v.codec] || v.codec.toUpperCase()) + ` ${v.bit_depth}-bit`; }
+
+async function openPreview(id) {
+  if (pv.id !== id || !pv.info) {
+    Object.assign(pv, { id, info: null, tab: pv.tab, which: "out", audio: 0, sub: -1, mode: null, start: 0, t: 0, cmpT: null, wipe: 50 });
+    app.innerHTML = `<div class="muted" style="padding:20px">Analyse des fichiers…</div>`;
+    try { pv.info = await api(`/api/jobs/${id}/preview`); }
+    catch (e) {
+      app.innerHTML = `<div class="page-head"><a class="btn ghost sm" href="${href("queue")}">${icon("back")}File</a></div>
+        <div class="err-box">${esc(e.message)}</div>`;
+      return;
+    }
+    pv.cmpT = Math.round(pv.info.out.duration_s / 3);
+  }
+  renderPreview();
+}
+
+function renderPreview() {
+  if (!pv.info) return;
+  pvStop();
+  const job = state.jobs.find(j => j.id === pv.id);
+  const o = pv.info.out, s = pv.info.src;
+  const gain = s.size_bytes - o.size_bytes;
+  app.innerHTML = `
+    <div class="page-head pv-head">
+      <a class="btn ghost sm icon" href="${href("queue")}" aria-label="Retour à la file">${icon("back")}</a>
+      <div style="min-width:0;flex:1">
+        <div class="pv-title">${esc(job ? job.filename : "Aperçu")}</div>
+        <div class="muted small">${pvCodecName(s.video)} ${fmtBytes(s.size_bytes)} → ${pvCodecName(o.video)} ${fmtBytes(o.size_bytes)}
+          ${gain > 0 ? `<span class="gain">−${fmtBytes(gain)}</span>` : ""}</div>
+      </div>
+    </div>
+    <div class="seg" role="tablist">
+      <button type="button" data-tab="play" class="${pv.tab === "play" ? "on" : ""}">${icon("play")}Lecture</button>
+      <button type="button" data-tab="cmp" class="${pv.tab === "cmp" ? "on" : ""}">${icon("sliders")}Comparer l'image</button>
+    </div>
+    <div id="pv-body"></div>
+    ${job && job.state === "AWAITING_CONFIRMATION" ? `<div class="pv-actions">
+      <button class="btn good" id="pv-confirm">${icon("check")}Valider et remplacer</button>
+      <button class="btn bad" id="pv-reject">Rejeter</button></div>` : ""}`;
+  const onClick = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
+  app.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => { pv.tab = b.dataset.tab; renderPreview(); }));
+  onClick("pv-confirm", async () => { pvStop(); await jobAction(pv.id, "confirm"); navigate("queue"); });
+  onClick("pv-reject", async () => {
+    if (!confirm("Rejeter ce réencodage ? L'original est conservé.")) return;
+    pvStop();
+    try { await api(`/api/jobs/${pv.id}/reject`, { method: "POST" }); toast("Réencodage rejeté, original conservé"); fetchJobs(); navigate("queue"); }
+    catch (e) { toast(e.message, true); }
+  });
+  if (pv.tab === "play") renderPlayer(); else renderCompare();
+}
+
+// --- Lecture ---------------------------------------------------------------
+function renderPlayer() {
+  const f = pvFile();
+  if (pv.mode === null) pv.mode = browserPlays(f.video) ? "copy" : "h264";
+  const sub = pv.sub >= 0 ? f.subs[pv.sub] : null;
+  const burned = sub && !sub.text;
+  const reencoded = pv.mode === "h264" || burned;
+  const audioOpts = f.audio.length
+    ? f.audio.map((a, i) => `<option value="${i}" ${i === pv.audio ? "selected" : ""}>${esc(trackLabel(a, i, "audio"))}</option>`).join("")
+    : `<option value="-1">Aucune piste audio</option>`;
+  const subOpts = `<option value="-1">Aucun</option>` + f.subs.map((t, i) =>
+    `<option value="${i}" ${i === pv.sub ? "selected" : ""}>${esc(trackLabel(t, i, "sub"))}${t.text ? "" : " (incrusté)"}</option>`).join("");
+  document.getElementById("pv-body").innerHTML = `
+    <div class="seg small-seg">
+      <button type="button" data-which="out" class="${pv.which === "out" ? "on" : ""}">Encodé</button>
+      <button type="button" data-which="src" class="${pv.which === "src" ? "on" : ""}">Original</button>
+    </div>
+    <div class="pv-player" id="pv-player">
+      <video id="pv-video" playsinline preload="auto"></video>
+      <div class="pv-loading hidden" id="pv-loading">Chargement…</div>
+    </div>
+    <div class="pv-controls">
+      <button class="btn ghost icon" id="pv-play" aria-label="Lecture">${icon("play")}</button>
+      <span class="pv-time" id="pv-time">0:00</span>
+      <input type="range" id="pv-seek" min="0" max="${Math.floor(f.duration_s)}" step="1" value="${Math.floor(pv.t)}" aria-label="Position">
+      <span class="pv-time muted">${fmtClock(f.duration_s)}</span>
+      <button class="btn ghost icon" id="pv-full" aria-label="Plein écran">${icon("expand")}</button>
+    </div>
+    <div class="fields pv-tracks">
+      <label class="field"><span>Audio</span><select id="pv-audio">${audioOpts}</select></label>
+      <label class="field"><span>Sous-titres</span><select id="pv-sub">${subOpts}</select></label>
+    </div>
+    <div class="pv-note ${reencoded ? "warn" : ""}">${reencoded
+      ? `Vidéo convertie en H.264 pour le navigateur${burned ? " (sous-titres image incrustés)" : ""} : elle ne montre pas la qualité exacte. Pour juger l'image, utilise <a href="#" id="pv-to-cmp">Comparer l'image</a>.`
+      : `Image d'origine (${pvCodecName(f.video)}), sans conversion. Audio converti en stéréo pour le navigateur.`}</div>`;
+
+  const v = document.getElementById("pv-video");
+  const seek = document.getElementById("pv-seek");
+  const timeEl = document.getElementById("pv-time");
+  const playBtn = document.getElementById("pv-play");
+  const loading = document.getElementById("pv-loading");
+  const pos = () => pv.start + (v.currentTime || 0);
+  const setPlayIcon = () => { playBtn.innerHTML = icon(v.paused ? "play" : "pause"); };
+  v.addEventListener("timeupdate", () => {
+    pv.t = pos();
+    timeEl.textContent = fmtClock(pv.t);
+    if (!pv.seeking) seek.value = Math.floor(pv.t);
+  });
+  v.addEventListener("play", setPlayIcon);
+  v.addEventListener("pause", setPlayIcon);
+  v.addEventListener("waiting", () => loading.classList.remove("hidden"));
+  v.addEventListener("playing", () => loading.classList.add("hidden"));
+  v.addEventListener("canplay", () => loading.classList.add("hidden"));
+  v.addEventListener("error", () => {
+    loading.classList.add("hidden");
+    if (!v.getAttribute("src")) return;
+    if (pv.mode === "copy") {  // the browser claimed support but can't decode: convert
+      pv.mode = "h264";
+      toast("Lecture directe impossible : vidéo convertie pour le navigateur");
+      renderPlayer();
+      pvLoad(true);
+    } else toast("Lecture impossible", true);
+  });
+  playBtn.addEventListener("click", () => {
+    if (!v.getAttribute("src")) return pvLoad(true);
+    v.paused ? v.play() : v.pause();
+  });
+  seek.addEventListener("input", () => { pv.seeking = true; timeEl.textContent = fmtClock(+seek.value); });
+  seek.addEventListener("change", () => { pv.seeking = false; pv.t = +seek.value; pvLoad(true); });
+  document.getElementById("pv-full").addEventListener("click", () => {
+    const el = document.getElementById("pv-player");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+    else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();  // iPhone
+  });
+  v.addEventListener("click", () => playBtn.click());
+  app.querySelectorAll("[data-which]").forEach(b => b.addEventListener("click", () => {
+    if (pv.which === b.dataset.which) return;
+    const wasPlaying = !!v.getAttribute("src") && !v.paused;
+    pv.which = b.dataset.which;
+    pv.mode = null;
+    const nf = pvFile();
+    if (pv.audio >= nf.audio.length) pv.audio = 0;
+    if (pv.sub >= nf.subs.length) pv.sub = -1;
+    renderPlayer();
+    if (wasPlaying) pvLoad(true);
+  }));
+  const reload = () => { const playing = !!v.getAttribute("src") && !v.paused; renderPlayer(); if (playing || pv.t > 0) pvLoad(playing); };
+  document.getElementById("pv-audio").addEventListener("change", e => { pv.audio = +e.target.value; reload(); });
+  document.getElementById("pv-sub").addEventListener("change", e => { pv.sub = +e.target.value; reload(); });
+  const toCmp = document.getElementById("pv-to-cmp");
+  if (toCmp) toCmp.addEventListener("click", e => { e.preventDefault(); pv.cmpT = Math.floor(pv.t); pv.tab = "cmp"; renderPreview(); });
+  timeEl.textContent = fmtClock(pv.t);
+}
+
+// (Re)start the stream at pv.t with the current tracks.
+async function pvLoad(autoplay) {
+  const v = document.getElementById("pv-video");
+  if (!v) return;
+  const f = pvFile();
+  const sub = pv.sub >= 0 ? f.subs[pv.sub] : null;
+  const burn = sub && !sub.text ? pv.sub : -1;
+  const mode = burn >= 0 ? "h264" : pv.mode;
+  document.getElementById("pv-loading").classList.remove("hidden");
+  let start = pv.t;
+  try {
+    const r = await api(`/api/jobs/${pv.id}/preview/seek?which=${pv.which}&t=${pv.t.toFixed(2)}&mode=${mode}`);
+    start = r.start;
+  } catch (_) {}
+  if (document.getElementById("pv-video") !== v) return;  // re-rendered meanwhile
+  pv.start = start;
+  const te = document.getElementById("pv-time");
+  if (te) te.textContent = fmtClock(start);
+  const q = `which=${pv.which}&start=${start.toFixed(3)}`;
+  v.querySelectorAll("track").forEach(t => t.remove());
+  v.src = `/api/jobs/${pv.id}/preview/stream?${q}&audio=${f.audio.length ? pv.audio : -1}&mode=${mode}&burn=${burn}`;
+  if (sub && sub.text) {
+    const tr = document.createElement("track");
+    tr.kind = "subtitles"; tr.default = true; tr.srclang = (sub.language || "und").slice(0, 2);
+    tr.label = trackLabel(sub, pv.sub, "sub");
+    tr.src = `/api/jobs/${pv.id}/preview/subs?${q}&sub=${pv.sub}`;
+    v.appendChild(tr);
+    tr.addEventListener("load", () => { tr.track.mode = "showing"; });
+    tr.track.mode = "showing";
+  }
+  if (autoplay) v.play().catch(() => {});
+}
+
+// --- Comparer --------------------------------------------------------------
+function renderCompare() {
+  const dur = pv.info.out.duration_s;
+  const t = Math.min(Math.max(0, pv.cmpT ?? Math.round(dur / 3)), Math.max(0, Math.floor(dur) - 1));
+  pv.cmpT = t;
+  const zooms = [["fit", "Ajusté"], ["1", "100 %"], ["2", "200 %"]];
+  document.getElementById("pv-body").innerHTML = `
+    <div class="pv-controls">
+      <button class="btn ghost sm" id="cmp-prev" aria-label="10 secondes avant">−10 s</button>
+      <input type="range" id="cmp-seek" min="0" max="${Math.max(0, Math.floor(dur) - 1)}" step="1" value="${t}" aria-label="Instant">
+      <button class="btn ghost sm" id="cmp-next" aria-label="10 secondes après">+10 s</button>
+      <span class="pv-time" id="cmp-time">${fmtClock(t)}</span>
+    </div>
+    <div class="row pv-cmp-bar">
+      <div class="seg small-seg">${zooms.map(([z, l]) => `<button type="button" data-zoom="${z}" class="${pv.zoom === z ? "on" : ""}">${l}</button>`).join("")}</div>
+      <button class="btn ghost sm" id="cmp-rand">${icon("refresh")}Autre moment</button>
+    </div>
+    <div class="cmp-box">
+      <div class="cmp-wrap zoom-${pv.zoom}" id="cmp-wrap">
+        <div class="cmp-stage" id="cmp-stage">
+          <img id="cmp-out" alt="Encodé" draggable="false">
+          <div class="cmp-top" id="cmp-top"><img id="cmp-src" alt="Original" draggable="false"></div>
+        </div>
+      </div>
+      <div class="cmp-line" id="cmp-line"><span class="cmp-handle" id="cmp-handle" aria-label="Glisser pour comparer"></span></div>
+      <span class="cmp-tag left">Original</span><span class="cmp-tag right">Encodé</span>
+      <div class="pv-loading" id="cmp-loading">Extraction des images…</div>
+    </div>
+    <div class="pv-note">Même image de l'original (à gauche) et de l'encodé (à droite), sans perte. Fais glisser la barre ; en 100 % ou 200 %, fais défiler pour te déplacer.</div>`;
+
+  const stage = document.getElementById("cmp-stage");
+  const wrap = document.getElementById("cmp-wrap");
+  const top = document.getElementById("cmp-top");
+  const line = document.getElementById("cmp-line");
+  // The curtain sits at a fixed place of the visible area (pv.wipe % of it),
+  // so it stays on screen while a zoomed image is scrolled under it.
+  const setWipe = (p) => {
+    pv.wipe = Math.min(100, Math.max(0, p));
+    const sr = stage.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    const x = wr.left + wrap.clientWidth * pv.wipe / 100;  // viewport x of the curtain
+    const inStage = Math.min(sr.width, Math.max(0, x - sr.left));
+    top.style.clipPath = `inset(0 ${sr.width - inStage}px 0 0)`;
+    line.style.left = (x - wr.left) + "px";
+    line.style.height = wrap.clientHeight + "px";
+  };
+  setWipe(pv.wipe);
+  wrap.addEventListener("scroll", () => setWipe(pv.wipe), { passive: true });
+  // Drag the curtain from the handle (touch or mouse); elsewhere the zoomed
+  // view scrolls normally. On desktop a plain click anywhere moves it too.
+  let dragging = false;
+  const fromEvent = (e) => { const r = wrap.getBoundingClientRect(); setWipe((e.clientX - r.left) / wrap.clientWidth * 100); };
+  const handle = document.getElementById("cmp-handle");
+  handle.addEventListener("pointerdown", (e) => { dragging = true; handle.setPointerCapture(e.pointerId); e.preventDefault(); });
+  handle.addEventListener("pointermove", (e) => { if (dragging) fromEvent(e); });
+  handle.addEventListener("pointerup", () => { dragging = false; });
+  handle.addEventListener("pointercancel", () => { dragging = false; });
+  stage.addEventListener("click", (e) => { if (e.pointerType !== "touch" && !e.target.closest(".cmp-handle")) fromEvent(e); });
+
+  const load = () => {
+    const tt = pv.cmpT;
+    document.getElementById("cmp-time").textContent = fmtClock(tt);
+    const loading = document.getElementById("cmp-loading");
+    loading.classList.remove("hidden");
+    const imgs = ["out", "src"].map(w => {
+      const img = document.getElementById(`cmp-${w}`);
+      return new Promise(res => {
+        img.onload = () => res(true); img.onerror = () => res(false);
+        img.src = `/api/jobs/${pv.id}/preview/frame?which=${w}&t=${tt}`;
+      });
+    });
+    Promise.all(imgs).then(ok => {
+      if (pv.cmpT !== tt) return;
+      loading.classList.add("hidden");
+      if (!ok.every(Boolean)) toast("Impossible d'extraire l'image à cet instant", true);
+    });
+  };
+  const seek = document.getElementById("cmp-seek");
+  const go = (nt) => { pv.cmpT = Math.min(+seek.max, Math.max(0, Math.round(nt))); seek.value = pv.cmpT; load(); };
+  seek.addEventListener("input", () => { document.getElementById("cmp-time").textContent = fmtClock(+seek.value); });
+  seek.addEventListener("change", () => go(+seek.value));
+  document.getElementById("cmp-prev").addEventListener("click", () => go(pv.cmpT - 10));
+  document.getElementById("cmp-next").addEventListener("click", () => go(pv.cmpT + 10));
+  document.getElementById("cmp-rand").addEventListener("click", () => go(Math.random() * +seek.max));
+  app.querySelectorAll("[data-zoom]").forEach(b => b.addEventListener("click", () => {
+    pv.zoom = b.dataset.zoom;
+    app.querySelectorAll("[data-zoom]").forEach(x => x.classList.toggle("on", x === b));
+    wrap.className = `cmp-wrap zoom-${pv.zoom}`;
+    applyZoom();
+  }));
+  const applyZoom = () => {
+    const img = document.getElementById("cmp-out");
+    const w = img.naturalWidth;
+    if (w) stage.style.setProperty("--ar", w / img.naturalHeight);
+    // 100 % = one image pixel per screen pixel (devicePixelRatio-aware).
+    stage.style.width = pv.zoom === "fit" || !w ? "" : (w * +pv.zoom / (window.devicePixelRatio || 1)) + "px";
+    if (pv.zoom !== "fit") { wrap.scrollLeft = (wrap.scrollWidth - wrap.clientWidth) / 2; wrap.scrollTop = (wrap.scrollHeight - wrap.clientHeight) / 2; }
+    setWipe(pv.wipe);
+  };
+  document.getElementById("cmp-out").addEventListener("load", applyZoom);
+  load();
 }
 
 // ---------- LOGS ----------

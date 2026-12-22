@@ -19,6 +19,7 @@ from .jobs.manager import JobManager
 from .logbuffer import setup_logging
 from .metadata.keywords import DEFAULT_ANIMATION_KEYWORDS, looks_like_animation
 from .metadata.tmdb import TmdbClient
+from .preview.service import PreviewService
 from .probe.service import ProbeService
 from .scan.classifier import classify, slugify
 from .scan.scanner import ScanProgress, ScanService
@@ -82,6 +83,7 @@ class AppState:
     job_manager: JobManager
     scans: dict[str, ScanSession] = field(default_factory=dict)
     auth: AuthService | None = None
+    preview: PreviewService = field(default_factory=lambda: PreviewService("ffmpeg", "ffprobe"))
 
     # --- scoring config (persisted settings override env defaults) ------
     def scoring_config(self) -> ScoringConfig:
@@ -302,7 +304,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
     jobs_repo = JobsRepo(db)
     settings_repo = SettingsRepo(db)
     metadata_repo = MetadataRepo(db)
-    _, ffprobe = settings.resolve_binaries()
+    ffmpeg, ffprobe = settings.resolve_binaries()
     probe_service = ProbeService(ffprobe)
     broadcaster = Broadcaster()
     job_manager = JobManager(
@@ -324,6 +326,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         probe_service=probe_service,
         broadcaster=broadcaster,
         job_manager=job_manager,
+        preview=PreviewService(ffmpeg, ffprobe),
         auth=AuthService(
             db, settings_repo,
             trusted_hosts=settings.trusted_hosts, session_days=settings.session_days,
