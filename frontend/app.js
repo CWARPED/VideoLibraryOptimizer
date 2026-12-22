@@ -113,7 +113,8 @@ const state = {
   series: [],
   openSeries: null,      // {slug, ...} detail
   jobs: [],
-  queuePaused: false,    // global queue pause (no new jobs start)
+  queuePaused: false,    // global queue pause (running encodes frozen, no new jobs start)
+  queueStopped: false,   // queue stopped: running work finishes, no new jobs start
   queueExpanded: new Set(), // series/season groups unfolded in the queue (folded by default)
   openChecks: new Set(), // job ids whose validation details are expanded
   selMovies: new Set(),
@@ -209,6 +210,7 @@ function handleWS(m) {
       break;
     case "queue":
       if (typeof m.paused === "boolean") state.queuePaused = m.paused;
+      if (typeof m.stopped === "boolean") state.queueStopped = m.stopped;
       refreshQueueBadge(m);
       renderQueueSoon();
       break;
@@ -233,6 +235,7 @@ async function fetchJobs() {
     const r = await api("/api/jobs");
     state.jobs = r.jobs;
     state.queuePaused = !!r.paused;
+    state.queueStopped = !!r.stopped;
     refreshQueueBadge();
     if (state.view === "queue") render();
   } catch (_) {}
@@ -1734,6 +1737,7 @@ function groupCard(g) {
   const n = jobsArr.length;
   const cnt = states => jobsArr.filter(j => states.includes(j.state)).length;
   const nAwait = cnt(["AWAITING_CONFIRMATION"]);
+  const nSendQ = cnt(["CONFIRMED"]);
   const nRunning = cnt(RUNNING_STATES);
   const nWaiting = cnt(["QUEUED", "READY"]);
   const nDone = cnt(["DONE"]);
@@ -1743,6 +1747,7 @@ function groupCard(g) {
     nRunning ? `<span class="chip hdr">${nRunning} en cours</span>` : "",
     nWaiting ? `<span class="chip">${nWaiting} en attente</span>` : "",
     nAwait ? `<span class="chip warn">${nAwait} à valider</span>` : "",
+    nSendQ ? `<span class="chip good">${nSendQ} validé${nSendQ > 1 ? "s" : ""} · à renvoyer</span>` : "",
     nDone ? `<span class="chip good">${nDone} terminé${nDone > 1 ? "s" : ""}${gain ? ` · −${fmtBytes(gain)}` : ""}</span>` : "",
     nFail ? `<span class="chip bad">${nFail} échec${nFail > 1 ? "s" : ""}</span>` : "",
   ].join("");
@@ -1772,19 +1777,22 @@ function renderQueue() {
   const groupKeys = queueGroupKeys();
   const allSeriesCollapsed = groupKeys.every(k => !state.queueExpanded.has(k));
   const paused = state.queuePaused;
+  const stopped = state.queueStopped && !paused;
+  const nLive = count(["COPYING_IN", "ENCODING", "VALIDATING"]);
 
   const header = `
     <div class="page-head">
       <h2>File d'attente</h2>
       <div class="actions">
         ${nAwaiting ? `<button class="btn good" id="q-confirm-all">${icon("check")}Tout valider (${nAwaiting})</button>` : ""}
-        ${paused
-          ? `<button class="btn ghost" id="q-resume-all">${icon("play")}Reprendre</button>`
+        ${paused || stopped
+          ? `<button class="btn ghost" id="q-resume-all">${icon("play")}${paused ? "Reprendre" : "Relancer la file"}</button>`
           : `<button class="btn ghost" id="q-pause-all" ${nStoppable === 0 ? "disabled" : ""}>${icon("pause")}Pause</button>`}
         <div class="menu-wrap"><button class="btn ghost icon" id="q-more" aria-label="Plus d'actions" title="Plus d'actions">${icon("more")}</button></div>
       </div>
     </div>
-    ${paused ? `<div class="banner">${icon("pause")}File en pause : aucun encodage ne démarre.</div>` : ""}
+    ${paused ? `<div class="banner">${icon("pause")}File en pause : encodages figés, aucun ne démarre.</div>` : ""}
+    ${stopped ? `<div class="banner">${icon("stop")}File arrêtée : ${nLive ? `${plural(nLive, "traitement en cours se termine", "traitements en cours se terminent")}, ` : ""}aucun nouveau ne démarre.</div>` : ""}
     ${jobs.length ? `<div class="qsummary">
       <div class="qstat accent"><div class="k">En cours</div><div class="v">${nRunning}</div></div>
       <div class="qstat"><div class="k">En attente</div><div class="v">${nQueued}</div></div>
@@ -1842,10 +1850,12 @@ function renderQueue() {
         catch (e) { toast(e.message, true); }
       } },
     "-",
-    { icon: "stop", label: `Tout arrêter (${nStoppable})`, danger: true, disabled: nStoppable === 0,
+    { icon: "stop", label: "Arrêter après les encodages en cours", disabled: paused || stopped || nStoppable === 0,
+      run: () => bulk("/api/jobs/stop-after-current", "File arrêtée : les encodages en cours vont se terminer") },
+    { icon: "x", label: `Tout annuler (${nStoppable})`, danger: true, disabled: nStoppable === 0,
       run: () => {
-        if (!confirm(`Arrêter ${plural(nStoppable, "job")} ? La progression en cours sera perdue.`)) return;
-        bulk("/api/jobs/stop-all", "Tous les jobs arrêtés");
+        if (!confirm(`Annuler ${plural(nStoppable, "job")} ? Ils ne seront pas encodés et la progression en cours sera perdue.`)) return;
+        bulk("/api/jobs/stop-all", "Tous les jobs annulés");
       } },
   ]));
   jobs.forEach(j => {
@@ -1879,7 +1889,7 @@ async function confirmSeq(ids) {
     try { await api(`/api/jobs/${id}/confirm`, { method: "POST" }); ok++; }
     catch (_) { fail++; }
   }
-  toast(fail ? `${ok} validé(s), ${fail} en échec` : `${plural(ok, "fichier remplacé", "fichiers remplacés")}`, fail > 0);
+  toast(fail ? `${ok} validé(s), ${fail} en échec` : `${plural(ok, "fichier validé", "fichiers validés")} : remplacement en file`, fail > 0);
   fetchJobs();
 }
 async function confirmAllJobs() {
@@ -1923,6 +1933,12 @@ function jobCard(j) {
     actions = `<a class="btn ghost sm" href="${href("preview", j.id)}">${icon("play")}Aperçu</a>
       <button class="btn good sm" data-act="confirm">${icon("check")}Valider et remplacer</button>
       <button class="btn bad sm" data-act="reject">Rejeter</button>`;
+  } else if (j.state === "CONFIRMED") {
+    const line = state.jobs.filter(x => x.state === "CONFIRMED").sort((a, b) => a.id - b.id);
+    const rank = line.findIndex(x => x.id === j.id) + 1;
+    const sending = state.jobs.some(x => ["COPYING_BACK", "REPLACING"].includes(x.state));
+    body = `<div class="muted small">Validé. ${rank === 1 && !sending ? "Renvoi vers la bibliothèque imminent." : `En attente de renvoi (${rank}${rank === 1 ? "er" : "e"} dans la file).`}</div>`;
+    actions = `<button class="btn ghost sm" data-act="unconfirm">${icon("undo")}Annuler la validation</button>`;
   } else if (j.state === "FAILED") {
     body = `<div class="err-box">${esc(j.error_message || "échec")}</div>`;
   } else if (j.state === "DONE") {
@@ -1977,7 +1993,7 @@ function stateLabel(s) {
   return ({
     QUEUED: "En attente", COPYING_IN: "Copie…", READY: "Prêt",
     ENCODING: "Encodage", PAUSED: "En pause", VALIDATING: "Vérification…",
-    AWAITING_CONFIRMATION: "À valider",
+    AWAITING_CONFIRMATION: "À valider", CONFIRMED: "Validé · à renvoyer",
     COPYING_BACK: "Renvoi…", REPLACING: "Remplacement…", DONE: "Terminé", RESTORED: "Restauré",
     REJECTED: "Rejeté", CANCELLED: "Annulé", FAILED: "Échec",
   })[s] || s;
@@ -1994,7 +2010,8 @@ async function jobAction(id, act) {
     if (act === "reject" && !confirm("Rejeter ce réencodage ? L'original est conservé.")) return;
     if (act === "restore" && !confirm("Remettre l'original à la place de la version réencodée ?")) return;
     await api(`/api/jobs/${id}/${act}`, { method: "POST" });
-    if (act === "confirm") toast("Fichier remplacé — original en corbeille");
+    if (act === "confirm") toast("Validé : le remplacement est en file");
+    if (act === "unconfirm") toast("Validation annulée");
     if (act === "restore") toast("Original remis en place");
     if (act === "reject") toast("Réencodage rejeté, original conservé");
     if (act === "pause") toast("Encodage en pause");

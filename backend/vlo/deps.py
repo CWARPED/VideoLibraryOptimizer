@@ -316,7 +316,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         probe_path=probe_service.probe,
         trash_repo=TrashRepo(db),
     )
-    return AppState(
+    state = AppState(
         settings=settings,
         db=db,
         scan_repo=scan_repo,
@@ -332,3 +332,12 @@ def build_app_state(settings: Settings | None = None) -> AppState:
             trusted_hosts=settings.trusted_hosts, session_days=settings.session_days,
         ),
     )
+
+    async def _after_replace(job) -> None:
+        # Re-probe + re-score the replaced file so it no longer shows up as a
+        # heavy candidate.
+        if job.media_file_id is not None:
+            await state.refresh_media_file(job.media_file_id)
+
+    job_manager.on_replaced = _after_replace
+    return state

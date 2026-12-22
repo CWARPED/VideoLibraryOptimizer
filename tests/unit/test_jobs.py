@@ -600,3 +600,38 @@ async def test_cancel_all_stops_queued(tmp_path, db):
     mgr.enqueue(media, Codec.X265, "Light")
     assert mgr.cancel_all() == 2
     assert all(j.state is JobState.CANCELLED for j in jobs_repo.list())
+
+
+@pytest.mark.asyncio
+async def test_stop_after_current_lets_running_finish_and_holds_the_rest(tmp_path, db):
+    """"Arrêter la file": the running encode finishes, nothing new starts, the
+    rest stays queued (not cancelled), and the stop survives a restart."""
+    SettingsRepo(db).set("max_parallel_encodes", 1)
+    runner = GatedRunner()
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, runner)
+    media = [_persist_media(scan_repo, _make_source(tmp_path, name=f"D{i}.mkv")) for i in range(3)]
+    await mgr.start()
+    mgr.enqueue(media, Codec.X265, "Light")
+    first = min(j.id for j in jobs_repo.list())
+    await _wait_state(jobs_repo, first, JobState.ENCODING)
+
+    mgr.stop_after_current()
+    assert mgr.is_stopped() and not mgr.is_paused()
+    runner.release.set()  # the running encode goes on to the end
+    await _wait_state(jobs_repo, first, JobState.AWAITING_CONFIRMATION)
+    await asyncio.sleep(0.2)
+    others = [j for j in jobs_repo.list() if j.id != first]
+    assert all(j.state in (JobState.QUEUED, JobState.READY) for j in others)
+    assert all(j.state is not JobState.CANCELLED for j in others)
+    await mgr.stop()
+
+    mgr2, *_ = _build(tmp_path, db, runner)
+    await mgr2.start()
+    await asyncio.sleep(0.2)
+    assert mgr2.is_stopped()
+    assert all(jobs_repo.get(j.id).state is JobState.QUEUED for j in others)
+    mgr2.resume_all()
+    assert not mgr2.is_stopped()
+    for j in others:
+        await _wait_state(jobs_repo, j.id, JobState.AWAITING_CONFIRMATION)
+    await mgr2.stop()

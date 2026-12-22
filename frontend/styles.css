@@ -328,7 +328,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .state.ENCODING { background: var(--accent-soft); color: var(--accent); }
 .state.QUEUED { background: var(--chip); color: var(--muted); }
 .state.AWAITING_CONFIRMATION { background: var(--warn-soft); color: var(--warn); }
-.state.DONE { background: var(--good-soft); color: var(--good); }
+.state.DONE, .state.CONFIRMED { background: var(--good-soft); color: var(--good); }
 .state.PAUSED { background: var(--warn-soft); color: var(--warn); }
 .state.FAILED, .state.CANCELLED, .state.REJECTED { background: var(--bad-soft); color: var(--bad); }
 .state.COPYING_IN, .state.COPYING_BACK, .state.REPLACING, .state.VALIDATING { background: var(--accent-soft); color: var(--accent); }

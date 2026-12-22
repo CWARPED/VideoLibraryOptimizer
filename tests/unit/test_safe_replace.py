@@ -142,11 +142,17 @@ async def test_crash_mid_swap_is_rolled_back_at_startup(tmp_path, db):
     jobs_repo.update(job_id, state=JobState.REPLACING)
 
     mgr2, *_ = _build(tmp_path, db, FakeRunner())
+    mgr2._sendback_hold = True  # look at the rolled-back state before the retry
     await mgr2.start()
     assert src.read_bytes() == original
     assert not tmp.exists() and not trash.exists()
-    assert jobs_repo.get(job_id).state is JobState.AWAITING_CONFIRMATION
+    # Already validated by the user: queued again for the send-back worker.
+    assert jobs_repo.get(job_id).state is JobState.CONFIRMED
     assert TrashRepo(db).latest_for_job(job_id) is None
+    mgr2._sendback_hold = False
+    mgr2._sendback_wake.set()
+    await _wait_state(jobs_repo, job_id, JobState.DONE)
+    assert src.stat().st_size == 200
     await mgr2.stop()
 
 

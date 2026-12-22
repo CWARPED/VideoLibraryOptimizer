@@ -5,7 +5,6 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..core.enums import JobState
-from ..jobs.pipeline import SourceChangedError
 from .common import get_state
 from .schemas import BatchRequest, job_to_dict
 
@@ -65,6 +64,7 @@ async def list_jobs(
     return {
         "jobs": [{**job_to_dict(j), "restorable": j.id in restorable} for j in jobs],
         "paused": mgr.is_paused(),
+        "stopped": mgr.is_stopped(),
     }
 
 
@@ -80,6 +80,13 @@ async def get_job(job_id: int, request: Request):
 async def pause_all_jobs(request: Request):
     """Pause every currently-encoding job."""
     return {"ok": True, "paused": get_state(request).job_manager.pause_all()}
+
+
+@router.post("/jobs/stop-after-current")
+async def stop_after_current(request: Request):
+    """Running work finishes; nothing new starts until resume-all."""
+    get_state(request).job_manager.stop_after_current()
+    return {"ok": True}
 
 
 @router.post("/jobs/resume-all")
@@ -99,17 +106,23 @@ async def confirm_job(job_id: int, request: Request):
     state = get_state(request)
     mgr = state.job_manager
     state.preview.stop_job(job_id)  # release the files before they move
+    # Validated: the server's send-back worker replaces the original (one file
+    # at a time, even with the browser closed) and refreshes the library cache.
     try:
-        job = await mgr.confirm(job_id)
-    except (ValueError, SourceChangedError) as exc:
+        job = mgr.request_confirm(job_id)
+    except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-    # Refresh the cache for the now re-encoded file (re-probe + re-score) so it
-    # no longer shows up as a heavy candidate.
-    if job.media_file_id is not None:
-        await state.refresh_media_file(job.media_file_id)
     return job_to_dict(job)
+
+
+@router.post("/jobs/{job_id}/unconfirm")
+async def unconfirm_job(job_id: int, request: Request):
+    """Withdraw a validation that has not been sent back yet."""
+    try:
+        get_state(request).job_manager.unconfirm(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True}
 
 
 @router.post("/jobs/{job_id}/restore")

@@ -419,3 +419,22 @@ def test_global_job_controls_smoke(client):
     assert c.post("/api/jobs/pause-all").json() == {"ok": True, "paused": 0}
     assert c.post("/api/jobs/resume-all").json() == {"ok": True, "resumed": 0}
     assert c.post("/api/jobs/stop-all").json() == {"ok": True, "stopped": 0}
+
+
+def test_confirm_queues_for_send_back_and_can_be_withdrawn(client):
+    from vlo.core.enums import Codec, JobState
+    from vlo.core.models import Job
+
+    c, state = client
+    state.job_manager._sendback_hold = True  # observe CONFIRMED before the worker runs
+    jid = state.jobs_repo.create(Job(
+        id=None, media_file_id=None, source_path="/lib/Film.mkv", codec=Codec.X265,
+        profile_name="Light", crf=20, preset="slow",
+    ))
+    state.jobs_repo.update(jid, state=JobState.AWAITING_CONFIRMATION)
+    r = c.post(f"/api/jobs/{jid}/confirm")
+    assert r.status_code == 200 and r.json()["state"] == "CONFIRMED"
+    assert c.post(f"/api/jobs/{jid}/confirm").status_code == 409
+    assert c.post(f"/api/jobs/{jid}/unconfirm").status_code == 200
+    assert state.jobs_repo.get(jid).state is JobState.AWAITING_CONFIRMATION
+    assert c.post(f"/api/jobs/{jid}/unconfirm").status_code == 409

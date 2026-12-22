@@ -98,13 +98,25 @@ class JobManager:
         self._last_progress: dict[int, float] = {}
         self._last_progress_t: dict[int, float] = {}
         self._trash_task: asyncio.Task | None = None
+        # Send-back worker: replaces validated (CONFIRMED) jobs one at a time.
+        self._sendback_wake = asyncio.Event()
+        self._sendback_task: asyncio.Task | None = None
+        self._sendback_hold = False  # tests: keep CONFIRMED jobs waiting
+        # Called after each replacement (re-probe/re-score the new file).
+        self.on_replaced: Callable[[Job], Awaitable[None]] | None = None
 
     # --- lifecycle ------------------------------------------------------
     async def start(self) -> None:
         self._recover_replacements()
-        requeued = self._jobs.reset_interrupted()
+        # Jobs stopped mid-validation keep their complete output: only re-check.
+        revalidate = self._resumable_validations()
+        requeued = self._jobs.reset_interrupted(exclude_ids=[j.id for j in revalidate])
         self._dispatcher = asyncio.create_task(self._run_dispatcher(), name="vlo-dispatcher")
         self._trash_task = asyncio.create_task(self._trash_loop(), name="vlo-trash")
+        self._sendback_task = asyncio.create_task(self._sendback_loop(), name="vlo-sendback")
+        for job in revalidate:
+            logger.info("job %s: was validating at shutdown, checking the output again", job.id)
+            self._start_revalidation(job)
         if requeued or self._jobs.next_queued() is not None:
             self._wake.set()
 
@@ -119,6 +131,12 @@ class JobManager:
             task.cancel()
         if self._trash_task is not None:
             self._trash_task.cancel()
+        if self._sendback_task is not None:
+            self._sendback_task.cancel()
+            try:
+                await self._sendback_task
+            except asyncio.CancelledError:
+                pass
         if self._dispatcher is not None:
             self._dispatcher.cancel()
             try:
@@ -177,6 +195,45 @@ class JobManager:
         return batch_id
 
     # --- user actions ---------------------------------------------------
+    def request_confirm(self, job_id: int) -> Job:
+        """User validated the encode: queue it for the send-back worker."""
+        self._require(job_id, JobState.AWAITING_CONFIRMATION)
+        self._set_state(job_id, JobState.CONFIRMED, error_message=None)
+        self._sendback_wake.set()
+        return self._jobs.get(job_id)  # type: ignore[return-value]
+
+    def unconfirm(self, job_id: int) -> None:
+        """Withdraw a validation whose send-back has not started yet."""
+        self._require(job_id, JobState.CONFIRMED)
+        self._set_state(job_id, JobState.AWAITING_CONFIRMATION)
+
+    async def _sendback_loop(self) -> None:
+        """Replace CONFIRMED jobs one after the other (oldest job first)."""
+        while not self._stopping:
+            self._sendback_wake.clear()
+            pending = [] if self._sendback_hold else self._jobs.list(state=JobState.CONFIRMED)
+            if not pending:
+                await self._sendback_wake.wait()
+                continue
+            job = min(pending, key=lambda j: j.id or 0)
+            assert job.id is not None
+            try:
+                done = await self.confirm(job.id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one bad job must not stop the queue
+                logger.warning("job %s: send-back failed: %s", job.id, exc)
+                cur = self._jobs.get(job.id)
+                if cur is not None and cur.state is JobState.CONFIRMED:  # failed before starting
+                    self._set_state(job.id, JobState.AWAITING_CONFIRMATION,
+                                    error_message=f"Remplacement impossible : {exc}")
+                continue
+            if self.on_replaced is not None:
+                try:
+                    await self.on_replaced(done)
+                except Exception:
+                    logger.exception("job %s: post-replacement refresh failed", job.id)
+
     async def confirm(self, job_id: int) -> Job:
         """Replace the original by the validated output (verified copy + trash).
 
@@ -189,7 +246,9 @@ class JobManager:
         Any failure before step 4 leaves the library exactly as it was and puts
         the job back to AWAITING_CONFIRMATION so it can simply be retried.
         """
-        job = self._require(job_id, JobState.AWAITING_CONFIRMATION)
+        job = self._jobs.get(job_id)
+        if job is None or job.state not in (JobState.AWAITING_CONFIRMATION, JobState.CONFIRMED):
+            job = self._require(job_id, JobState.CONFIRMED)  # raises the usual error
         loop = asyncio.get_running_loop()
         dest = Path(job.source_path)
         out_local = Path(job.out_path_local) if job.out_path_local else None
@@ -427,12 +486,12 @@ class JobManager:
                 self._trash.delete(entry.id)
             pipeline._silent_remove(str(tmp))
             out_ok = bool(job.out_path_local) and Path(job.out_path_local).exists()
+            # Already validated by the user: the send-back worker simply retries.
             self._jobs.update(
                 job.id,
-                state=(JobState.AWAITING_CONFIRMATION if out_ok else JobState.FAILED),
-                error_message=("Remplacement interrompu (arrêt de l'application) : "
-                               "rien n'a été modifié, tu peux revalider."
-                               if out_ok else "Remplacement interrompu et sortie locale perdue."),
+                state=(JobState.CONFIRMED if out_ok else JobState.FAILED),
+                error_message=(None if out_ok
+                               else "Remplacement interrompu et sortie locale perdue."),
             )
             logger.warning("job %s: interrupted replacement rolled back", job.id)
 
@@ -499,6 +558,20 @@ class JobManager:
     def is_paused(self) -> bool:
         return self._paused
 
+    def is_stopped(self) -> bool:
+        """Queue stopped: running work finishes, nothing new starts (persisted)."""
+        return bool(self._cfg_repo.get("queue_stopped", False))
+
+    def stop_after_current(self) -> None:
+        """Let the running copies/encodes/validations finish, start nothing new.
+
+        Unlike :meth:`pause_all` nothing is frozen, and unlike :meth:`cancel_all`
+        the waiting jobs stay in the queue. Survives a restart, so the app can be
+        restarted without any encode starting (or being lost).
+        """
+        self._cfg_repo.set("queue_stopped", True)
+        self._broadcast_queue()
+
     def pause_all(self) -> int:
         """Pause the whole queue: suspend running encodes AND hold all future jobs
         (no new copy/encode starts until resumed). Returns how many were suspended."""
@@ -517,6 +590,7 @@ class JobManager:
         """Lift the queue pause: resume suspended encodes and let work start again.
         Returns how many suspended encodes were resumed."""
         self._paused = False
+        self._cfg_repo.set("queue_stopped", False)
         n = 0
         for job in self._jobs.list(state=JobState.PAUSED):
             try:
@@ -550,7 +624,7 @@ class JobManager:
 
     def _fill_pools(self) -> bool:
         """Start as much work as capacity/disk allow. True if anything started."""
-        if self._paused:
+        if self._paused or self.is_stopped():
             return False  # global pause: hold every future job until resumed
         started = False
         mx = self._max_parallel()
@@ -825,6 +899,14 @@ class JobManager:
         self._set_state(job.id, JobState.VALIDATING, progress=1.0)
         self._wake.set()
 
+        await self._validate_phase(job, cancel_event, src_probe, out_local)
+
+    async def _validate_phase(
+        self, job: Job, cancel_event: threading.Event, src_probe: ProbeResult, out_local: Path,
+    ) -> None:
+        """Check the finished output, then wait for the user (or fail the job)."""
+        assert job.id is not None
+        loop = asyncio.get_running_loop()
         # Validate.
         try:
             out_probe = await loop.run_in_executor(None, self._probe_path, str(out_local))
@@ -866,6 +948,41 @@ class JobManager:
         # Wait for the user. Output stays on local disk.
         logger.info("job %s: ready for confirmation (gain %d bytes)", job.id, report.gain_bytes)
         self._set_state(job.id, JobState.AWAITING_CONFIRMATION)
+
+    # --- restart: resume interrupted validations ---------------------------
+    def _resumable_validations(self) -> list[Job]:
+        """VALIDATING jobs whose staged source and finished output are on disk."""
+        out: list[Job] = []
+        for job in self._jobs.list_in_states([JobState.VALIDATING]):
+            if not (job.work_dir and job.out_path_local):
+                continue
+            local_src = Path(job.work_dir) / Path(job.source_path).name
+            if Path(job.out_path_local).is_file() and local_src.is_file():
+                out.append(job)
+        return out
+
+    def _start_revalidation(self, job: Job) -> None:
+        assert job.id is not None
+        ev = threading.Event()
+        self._cancel_events[job.id] = ev
+        task = asyncio.create_task(self._revalidate_safe(job, ev), name=f"vlo-validate-{job.id}")
+        self._validating[job.id] = task
+        task.add_done_callback(self._make_encode_done_cb(job.id))
+
+    async def _revalidate_safe(self, job: Job, cancel_event: threading.Event) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+            local_src = Path(job.work_dir or "") / Path(job.source_path).name
+            try:
+                src_probe = await loop.run_in_executor(None, self._probe_path, str(local_src))
+            except ProbeError as exc:
+                raise EncodeError(f"could not probe local copy: {exc}") from exc
+            self._set_state(job.id, JobState.VALIDATING, progress=1.0)  # type: ignore[arg-type]
+            await self._validate_phase(job, cancel_event, src_probe, Path(job.out_path_local or ""))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - last-resort guard
+            self._fail_job(job, exc)
 
     # --- helpers --------------------------------------------------------
     def _work_dir(self) -> Path:
@@ -936,6 +1053,7 @@ class JobManager:
         self._bus.publish({
             "type": "queue",
             "paused": self._paused,
+            "stopped": self.is_stopped(),
             "running": list(self._encoding.keys()),
             "copying": list(self._copying.keys()),
             "validating": list(self._validating.keys()),
