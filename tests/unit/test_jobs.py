@@ -635,3 +635,99 @@ async def test_stop_after_current_lets_running_finish_and_holds_the_rest(tmp_pat
     for j in others:
         await _wait_state(jobs_repo, j.id, JobState.AWAITING_CONFIRMATION)
     await mgr2.stop()
+
+
+class CancellableRunner:
+    """Runs until its cancel event is set (like a real ffmpeg being killed)."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def run(self, args, *, duration_s, on_progress=None, cancel_event=None, on_spawn=None):
+        self.calls += 1
+        if on_spawn:
+            on_spawn(999999)
+        if on_progress:
+            on_progress(EncodeProgress(progress=0.4, out_time_s=4.0, speed=1.0, eta_s=6.0))
+        while cancel_event is not None and not cancel_event.is_set():
+            await asyncio.sleep(0.01)
+        return EncodeResult(cancelled=True, returncode=-9)
+
+
+@pytest.mark.asyncio
+async def test_stop_now_kills_running_work_and_requeues_it(tmp_path, db):
+    """"Arrêter maintenant": the running encode is lost but the job goes back
+    to the queue (not cancelled); "Relancer" encodes it again from scratch."""
+    SettingsRepo(db).set("max_parallel_encodes", 1)
+    runner = CancellableRunner()
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, runner)
+    media = [_persist_media(scan_repo, _make_source(tmp_path, name=f"N{i}.mkv")) for i in range(2)]
+    await mgr.start()
+    mgr.enqueue(media, Codec.X265, "Light")
+    first = min(j.id for j in jobs_repo.list())
+    await _wait_state(jobs_repo, first, JobState.ENCODING)
+
+    assert mgr.stop_now() >= 1
+    assert mgr.is_stopped()
+    await _wait_state(jobs_repo, first, JobState.QUEUED)
+    job = jobs_repo.get(first)
+    assert job.progress == 0 and not (tmp_path / "work" / f"job_{first}").exists()
+    await asyncio.sleep(0.2)
+    assert all(j.state in (JobState.QUEUED, JobState.READY) for j in jobs_repo.list())
+
+    calls = runner.calls
+    mgr._runner = FakeRunner()  # lets the re-encode finish
+    mgr.resume_all()
+    await _wait_state(jobs_repo, first, JobState.AWAITING_CONFIRMATION)
+    assert calls == 1
+    await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_stop_one_encode_then_retry_or_cancel(tmp_path, db):
+    """Stopping one encode loses its progress but keeps the job (STOPPED):
+    it can then be retried (back to the queue) or cancelled."""
+    SettingsRepo(db).set("max_parallel_encodes", 2)
+    runner = CancellableRunner()
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, runner)
+    media = [_persist_media(scan_repo, _make_source(tmp_path, name=f"S{i}.mkv")) for i in range(2)]
+    await mgr.start()
+    mgr.enqueue(media, Codec.X265, "Light")
+    a, b = sorted(j.id for j in jobs_repo.list())
+    await _wait_state(jobs_repo, a, JobState.ENCODING)
+    await _wait_state(jobs_repo, b, JobState.ENCODING)
+
+    mgr.stop_job(a)
+    await _wait_state(jobs_repo, a, JobState.STOPPED)
+    assert not (tmp_path / "work" / f"job_{a}").exists()
+    mgr.stop_job(b)
+    await _wait_state(jobs_repo, b, JobState.STOPPED)
+    assert not mgr.is_stopped()  # only these jobs stopped, not the queue
+
+    mgr.cancel(b)
+    assert jobs_repo.get(b).state is JobState.CANCELLED
+
+    mgr._runner = FakeRunner()
+    mgr.retry(a)
+    await _wait_state(jobs_repo, a, JobState.AWAITING_CONFIRMATION)
+    mgr.retry(b)  # a cancelled job can be retried too
+    await _wait_state(jobs_repo, b, JobState.AWAITING_CONFIRMATION)
+    with pytest.raises(ValueError):
+        mgr.retry(b)  # not stopped/cancelled/failed
+    await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_stopped_job_survives_restart(tmp_path, db):
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, FakeRunner())
+    mf = _persist_media(scan_repo, _make_source(tmp_path))
+    batch = mgr.enqueue([mf], Codec.X265, "Light")
+    jid = jobs_repo.list(batch_id=batch)[0].id
+    mgr.stop_job(jid)  # not started yet: stopped at once
+    assert jobs_repo.get(jid).state is JobState.STOPPED
+    await mgr.start()
+    await asyncio.sleep(0.2)
+    assert jobs_repo.get(jid).state is JobState.STOPPED
+    assert mgr.retry_all() == 1
+    await _wait_state(jobs_repo, jid, JobState.AWAITING_CONFIRMATION)
+    await mgr.stop()

@@ -89,6 +89,38 @@ async def stop_after_current(request: Request):
     return {"ok": True}
 
 
+@router.post("/jobs/retry-all")
+async def retry_all(request: Request):
+    """Put every stopped or cancelled job back in the queue."""
+    return {"ok": True, "retried": get_state(request).job_manager.retry_all()}
+
+
+@router.post("/jobs/{job_id}/stop")
+async def stop_job(job_id: int, request: Request):
+    """Stop one job now (progress lost); it can then be retried or cancelled."""
+    state = get_state(request)
+    try:
+        state.job_manager.stop_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@router.post("/jobs/{job_id}/retry")
+async def retry_job(job_id: int, request: Request):
+    try:
+        get_state(request).job_manager.retry(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@router.post("/jobs/stop-now")
+async def stop_now(request: Request):
+    """Kill running encodes now; their jobs go back to the queue."""
+    return {"ok": True, "interrupted": get_state(request).job_manager.stop_now()}
+
+
 @router.post("/jobs/resume-all")
 async def resume_all_jobs(request: Request):
     """Resume every paused job."""

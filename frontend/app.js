@@ -1689,7 +1689,7 @@ function renderMap() {
 
 // ---------- QUEUE ----------
 const TERMINAL_STATES = ["DONE", "REJECTED", "CANCELLED", "FAILED", "RESTORED"];
-const STOPPABLE_STATES = ["QUEUED", "COPYING_IN", "READY", "ENCODING", "PAUSED"];
+const STOPPABLE_STATES = ["QUEUED", "COPYING_IN", "READY", "ENCODING", "PAUSED", "STOPPED"];
 const RUNNING_STATES = ["COPYING_IN", "ENCODING", "PAUSED", "VALIDATING", "COPYING_BACK", "REPLACING"];
 
 // Derive series + season + episode from a filename ("Series - S04E05 - Title",
@@ -1738,6 +1738,7 @@ function groupCard(g) {
   const cnt = states => jobsArr.filter(j => states.includes(j.state)).length;
   const nAwait = cnt(["AWAITING_CONFIRMATION"]);
   const nSendQ = cnt(["CONFIRMED"]);
+  const nStopped = cnt(["STOPPED"]);
   const nRunning = cnt(RUNNING_STATES);
   const nWaiting = cnt(["QUEUED", "READY"]);
   const nDone = cnt(["DONE"]);
@@ -1747,6 +1748,7 @@ function groupCard(g) {
     nRunning ? `<span class="chip hdr">${nRunning} en cours</span>` : "",
     nWaiting ? `<span class="chip">${nWaiting} en attente</span>` : "",
     nAwait ? `<span class="chip warn">${nAwait} à valider</span>` : "",
+    nStopped ? `<span class="chip warn">${nStopped} arrêté${nStopped > 1 ? "s" : ""}</span>` : "",
     nSendQ ? `<span class="chip good">${nSendQ} validé${nSendQ > 1 ? "s" : ""} · à renvoyer</span>` : "",
     nDone ? `<span class="chip good">${nDone} terminé${nDone > 1 ? "s" : ""}${gain ? ` · −${fmtBytes(gain)}` : ""}</span>` : "",
     nFail ? `<span class="chip bad">${nFail} échec${nFail > 1 ? "s" : ""}</span>` : "",
@@ -1779,6 +1781,8 @@ function renderQueue() {
   const paused = state.queuePaused;
   const stopped = state.queueStopped && !paused;
   const nLive = count(["COPYING_IN", "ENCODING", "VALIDATING"]);
+  const nLiveEnc = count(["COPYING_IN", "ENCODING", "PAUSED"]);
+  const nRetry = count(["STOPPED", "CANCELLED"]);
 
   const header = `
     <div class="page-head">
@@ -1786,7 +1790,7 @@ function renderQueue() {
       <div class="actions">
         ${nAwaiting ? `<button class="btn good" id="q-confirm-all">${icon("check")}Tout valider (${nAwaiting})</button>` : ""}
         ${paused || stopped
-          ? `<button class="btn ghost" id="q-resume-all">${icon("play")}${paused ? "Reprendre" : "Relancer la file"}</button>`
+          ? `<button class="btn ghost" id="q-resume-all">${icon("play")}Reprendre</button>`
           : `<button class="btn ghost" id="q-pause-all" ${nStoppable === 0 ? "disabled" : ""}>${icon("pause")}Pause</button>`}
         <div class="menu-wrap"><button class="btn ghost icon" id="q-more" aria-label="Plus d'actions" title="Plus d'actions">${icon("more")}</button></div>
       </div>
@@ -1844,6 +1848,11 @@ function renderQueue() {
         else state.queueExpanded.clear();
         renderQueue();
       } },
+    { icon: "refresh", label: `Relancer les arrêtés et annulés (${nRetry})`, disabled: nRetry === 0,
+      run: async () => {
+        try { const r = await api("/api/jobs/retry-all", { method: "POST" }); toast(`${plural(r.retried, "job remis", "jobs remis")} dans la file`); fetchJobs(); }
+        catch (e) { toast(e.message, true); }
+      } },
     { icon: "broom", label: `Retirer les terminés (${nTerminal})`, disabled: nTerminal === 0,
       run: async () => {
         try { const r = await api("/api/jobs/clear", { method: "POST" }); toast(`${r.removed} job(s) retiré(s)`); fetchJobs(); }
@@ -1852,6 +1861,11 @@ function renderQueue() {
     "-",
     { icon: "stop", label: "Arrêter après les encodages en cours", disabled: paused || stopped || nStoppable === 0,
       run: () => bulk("/api/jobs/stop-after-current", "File arrêtée : les encodages en cours vont se terminer") },
+    { icon: "stop", label: "Arrêter maintenant", disabled: nLiveEnc === 0,
+      run: () => {
+        if (!confirm(`Arrêter maintenant ? ${plural(nLiveEnc, "encodage en cours est perdu", "encodages en cours sont perdus")} mais ${nLiveEnc > 1 ? "restent" : "reste"} dans la file : « Reprendre » ${nLiveEnc > 1 ? "les relance" : "le relance"} depuis le début.`)) return;
+        bulk("/api/jobs/stop-now", "File arrêtée : encodages interrompus, remis en attente");
+      } },
     { icon: "x", label: `Tout annuler (${nStoppable})`, danger: true, disabled: nStoppable === 0,
       run: () => {
         if (!confirm(`Annuler ${plural(nStoppable, "job")} ? Ils ne seront pas encodés et la progression en cours sera perdue.`)) return;
@@ -1939,8 +1953,15 @@ function jobCard(j) {
     const sending = state.jobs.some(x => ["COPYING_BACK", "REPLACING"].includes(x.state));
     body = `<div class="muted small">Validé. ${rank === 1 && !sending ? "Renvoi vers la bibliothèque imminent." : `En attente de renvoi (${rank}${rank === 1 ? "er" : "e"} dans la file).`}</div>`;
     actions = `<button class="btn ghost sm" data-act="unconfirm">${icon("undo")}Annuler la validation</button>`;
+  } else if (j.state === "STOPPED") {
+    body = `<div class="muted small">Arrêté : la progression est perdue.</div>`;
+    actions = `<button class="btn good sm" data-act="retry">${icon("refresh")}Relancer</button>
+      <button class="btn ghost sm" data-act="cancel">Annuler</button>`;
+  } else if (j.state === "CANCELLED") {
+    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}Relancer</button>`;
   } else if (j.state === "FAILED") {
     body = `<div class="err-box">${esc(j.error_message || "échec")}</div>`;
+    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}Réessayer</button>`;
   } else if (j.state === "DONE") {
     body = `<div class="vsum"><span class="gain">−${fmtBytes(j.gain_bytes)}</span><span class="muted">${fmtBytes(j.size_src_bytes)} → ${fmtBytes(j.size_out_bytes)}</span></div>`;
     if (j.restorable) actions = `<button class="btn ghost sm" data-act="restore">${icon("undo")}Remettre l'original</button>`;
@@ -1995,14 +2016,14 @@ function stateLabel(s) {
     ENCODING: "Encodage", PAUSED: "En pause", VALIDATING: "Vérification…",
     AWAITING_CONFIRMATION: "À valider", CONFIRMED: "Validé · à renvoyer",
     COPYING_BACK: "Renvoi…", REPLACING: "Remplacement…", DONE: "Terminé", RESTORED: "Restauré",
-    REJECTED: "Rejeté", CANCELLED: "Annulé", FAILED: "Échec",
+    REJECTED: "Rejeté", CANCELLED: "Annulé", FAILED: "Échec", STOPPED: "Arrêté",
   })[s] || s;
 }
 async function jobAction(id, act) {
   try {
     if (act === "forcestop") {
-      if (!confirm("Arrêter cet encodage ? La progression sera perdue.")) return;
-      await api(`/api/jobs/${id}/cancel`, { method: "POST" });
+      if (!confirm("Arrêter cet encodage ? La progression est perdue ; tu pourras le relancer ou l'annuler.")) return;
+      await api(`/api/jobs/${id}/stop`, { method: "POST" });
       toast("Encodage arrêté");
       fetchJobs();
       return;
@@ -2012,6 +2033,8 @@ async function jobAction(id, act) {
     await api(`/api/jobs/${id}/${act}`, { method: "POST" });
     if (act === "confirm") toast("Validé : le remplacement est en file");
     if (act === "unconfirm") toast("Validation annulée");
+    if (act === "retry") toast("Remis dans la file");
+    if (act === "cancel") toast("Job annulé");
     if (act === "restore") toast("Original remis en place");
     if (act === "reject") toast("Réencodage rejeté, original conservé");
     if (act === "pause") toast("Encodage en pause");

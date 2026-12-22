@@ -44,6 +44,7 @@ class JobState(str, Enum):
     DONE = "DONE"
     REJECTED = "REJECTED"
     CANCELLED = "CANCELLED"
+    STOPPED = "STOPPED"  # stopped by the user, work lost; can be retried or cancelled
     FAILED = "FAILED"
     RESTORED = "RESTORED"  # replacement undone: the original was put back from the trash
 

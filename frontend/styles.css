@@ -327,7 +327,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .state { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
 .state.ENCODING { background: var(--accent-soft); color: var(--accent); }
 .state.QUEUED { background: var(--chip); color: var(--muted); }
-.state.AWAITING_CONFIRMATION { background: var(--warn-soft); color: var(--warn); }
+.state.AWAITING_CONFIRMATION, .state.STOPPED { background: var(--warn-soft); color: var(--warn); }
 .state.DONE, .state.CONFIRMED { background: var(--good-soft); color: var(--good); }
 .state.PAUSED { background: var(--warn-soft); color: var(--warn); }
 .state.FAILED, .state.CANCELLED, .state.REJECTED { background: var(--bad-soft); color: var(--bad); }

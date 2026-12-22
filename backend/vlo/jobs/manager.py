@@ -98,6 +98,8 @@ class JobManager:
         self._last_progress: dict[int, float] = {}
         self._last_progress_t: dict[int, float] = {}
         self._trash_task: asyncio.Task | None = None
+        self._requeue: set[int] = set()  # jobs stopped by stop_now: back to QUEUED
+        self._to_stopped: set[int] = set()  # jobs stopped one by one: -> STOPPED
         # Send-back worker: replaces validated (CONFIRMED) jobs one at a time.
         self._sendback_wake = asyncio.Event()
         self._sendback_task: asyncio.Task | None = None
@@ -511,6 +513,72 @@ class JobManager:
         self._cleanup_workdir(job)
         self._set_state(job_id, JobState.REJECTED, finished_at=self._now())
 
+    def _end_cancelled(self, job: Job) -> None:
+        """A worker stopped on its cancel flag: cancelled, or back in the queue
+        when it was stopped by :meth:`stop_now` (work lost, job kept)."""
+        assert job.id is not None
+        self._cleanup_workdir(job)
+        if job.id in self._requeue:
+            self._requeue.discard(job.id)
+            self._set_state(job.id, JobState.QUEUED, progress=0.0, speed=None, eta_s=None,
+                            error_message=None)
+            return
+        if job.id in self._to_stopped:
+            self._to_stopped.discard(job.id)
+            self._set_state(job.id, JobState.STOPPED, progress=0.0, speed=None, eta_s=None)
+            return
+        self._set_state(job.id, JobState.CANCELLED, finished_at=self._now())
+
+    # States a job can be retried from (put back in the queue, from scratch).
+    RETRYABLE = (JobState.STOPPED, JobState.CANCELLED, JobState.FAILED)
+
+    def stop_job(self, job_id: int) -> None:
+        """Stop one job now: its progress is lost, the job stays (STOPPED) so it
+        can be retried or cancelled later."""
+        job = self._jobs.get(job_id)
+        if job is None or job.state not in (
+            JobState.QUEUED, JobState.COPYING_IN, JobState.READY, JobState.ENCODING, JobState.PAUSED,
+        ):
+            raise ValueError("seul un job en attente ou en cours peut être arrêté")
+        if job_id in self._copying or job_id in self._encoding:
+            self._to_stopped.add(job_id)
+            self.cancel(job_id)
+            return
+        self._cancel_events.pop(job_id, None)
+        self._cleanup_workdir(job)
+        self._set_state(job_id, JobState.STOPPED, progress=0.0, speed=None, eta_s=None)
+
+    def retry(self, job_id: int) -> None:
+        """Put a stopped/cancelled/failed job back in the queue (from scratch)."""
+        job = self._jobs.get(job_id)
+        if job is None or job.state not in self.RETRYABLE:
+            raise ValueError("seul un job arrêté, annulé ou en échec peut être relancé")
+        if job.media_file_id is not None:
+            mf = self._scan.get_by_id(job.media_file_id)
+            if mf is not None and mf.reencoded_at is not None:
+                raise ValueError("ce fichier a déjà été réencodé")
+        if not Path(job.source_path).exists():
+            raise ValueError("fichier source introuvable")
+        self._cleanup_workdir(job)
+        self._set_state(
+            job_id, JobState.QUEUED, progress=0.0, speed=None, eta_s=None,
+            error_message=None, validation_json=None, out_path_local=None, work_dir=None,
+            size_out_bytes=None, gain_bytes=None, started_at=None, finished_at=None,
+        )
+        self._wake.set()
+
+    def retry_all(self) -> int:
+        """Retry every stopped or cancelled job (not failures). Returns the count."""
+        n = 0
+        for job in self._jobs.list():
+            if job.state in (JobState.STOPPED, JobState.CANCELLED):
+                try:
+                    self.retry(job.id)  # type: ignore[arg-type]
+                    n += 1
+                except ValueError:
+                    pass
+        return n
+
     def cancel(self, job_id: int) -> None:
         job = self._jobs.get(job_id)
         if job is None or job.state.is_terminal:
@@ -586,6 +654,20 @@ class JobManager:
         self._broadcast_queue()
         return n
 
+    def stop_now(self) -> int:
+        """Stop the queue and kill running copies/encodes at once.
+
+        Their progress is lost but the jobs go back to the queue (QUEUED), so
+        :meth:`resume_all` starts them again. Validations finish: their encode is
+        already complete. Returns how many were interrupted.
+        """
+        self.stop_after_current()
+        ids = [*self._copying.keys(), *self._encoding.keys()]
+        for jid in ids:
+            self._requeue.add(jid)
+            self.cancel(jid)
+        return len(ids)
+
     def resume_all(self) -> int:
         """Lift the queue pause: resume suspended encodes and let work start again.
         Returns how many suspended encodes were resumed."""
@@ -606,7 +688,7 @@ class JobManager:
         """Cancel every queued/active/paused job (force-stop all). Returns the count."""
         stoppable = {
             JobState.QUEUED, JobState.COPYING_IN, JobState.READY,
-            JobState.ENCODING, JobState.PAUSED,
+            JobState.ENCODING, JobState.PAUSED, JobState.STOPPED,
         }
         ids = [j.id for j in self._jobs.list() if j.state in stoppable]
         for jid in ids:
@@ -768,14 +850,12 @@ class JobManager:
                 None, pipeline.copy_into, source, work, cancel_event
             )
         except pipeline.CopyCancelled:
-            self._cleanup_workdir(job)
-            self._set_state(job.id, JobState.CANCELLED, finished_at=self._now())
+            self._end_cancelled(job)
             return
         except OSError as exc:
             raise EncodeError(f"copy from source failed: {exc}") from exc
         if cancel_event.is_set():
-            self._cleanup_workdir(job)
-            self._set_state(job.id, JobState.CANCELLED, finished_at=self._now())
+            self._end_cancelled(job)
             return
         # The source must not have changed during the copy, and the local copy
         # must be complete (a NAS hiccup can end a read early without an error).
@@ -808,8 +888,7 @@ class JobManager:
         if not local_src.exists():
             raise EncodeError("staged local copy missing")
         if cancel_event.is_set():
-            self._cleanup_workdir(job)
-            self._set_state(job.id, JobState.CANCELLED, finished_at=self._now())
+            self._end_cancelled(job)
             return
 
         # Re-probe the local copy for accurate stream/colour info.
@@ -855,8 +934,7 @@ class JobManager:
         finally:
             self._pids.pop(job.id, None)  # pid is stale once the encode returns
         if result.cancelled:
-            self._cleanup_workdir(job)
-            self._set_state(job.id, JobState.CANCELLED, finished_at=self._now())
+            self._end_cancelled(job)
             return
         if not enc_target.exists():
             raise EncodeError("encode produced no output file")
@@ -884,8 +962,7 @@ class JobManager:
             finally:
                 self._pids.pop(job.id, None)
             if mux_result.cancelled:
-                self._cleanup_workdir(job)
-                self._set_state(job.id, JobState.CANCELLED, finished_at=self._now())
+                self._end_cancelled(job)
                 return
             if not out_local.exists():
                 raise EncodeError("subtitle remux produced no output file")
@@ -941,8 +1018,7 @@ class JobManager:
             return
 
         if cancel_event.is_set():  # cancelled during validation
-            self._cleanup_workdir(job)
-            self._set_state(job.id, JobState.CANCELLED, finished_at=self._now())
+            self._end_cancelled(job)
             return
 
         # Wait for the user. Output stays on local disk.
