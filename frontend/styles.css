@@ -667,3 +667,13 @@ body.locked > :not(.login):not(#toast) { visibility: hidden; }
   .gain-total { padding-left: 8px; padding-right: 8px; }
 }
 @media (max-width: 340px) { .gain-total { display: none !important; } }
+
+/* phone season header: a single line */
+.season > .shead .s-line { flex: 1; min-width: 0; text-align: right; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; font-size: 13px; color: var(--muted); }
+.season > .shead .s-line .warn-txt { color: var(--warn); font-weight: 600; }
+.season > .shead .s-line .good-txt { color: var(--good); }
+.season > .shead .s-line .hdr-txt { color: var(--accent); }
+@media (max-width: 760px) { .season > .shead[data-season] { flex-wrap: nowrap; gap: 8px; padding: 10px 12px; } }
+.season > .shead .s-line .hdr-txt svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 2px; }
+.season > .shead .s-title { flex-shrink: 0; }

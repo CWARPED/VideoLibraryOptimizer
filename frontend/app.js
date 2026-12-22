@@ -1119,6 +1119,24 @@ function renderSeries() {
   updateSeriesListSum();
 }
 // "12 à traiter · 3 en file · 20 ✓" (only the non-zero parts).
+// Phone season header: one line, most useful first (cut with … if too long).
+function seasonLine(x) {
+  const out = [];
+  if (x.n_candidates) out.push(`<b class="warn-txt">${x.n_candidates} à faire</b>`);
+  else if (!x.n_queued) out.push(`<span class="good-txt">${x.n_done ? "✓ fait" : "rien à faire"}</span>`);
+  if (x.n_candidates && x.est_s) out.push(`${x.est_approx ? "~" : "≈"}${fmtDurShort(x.est_s)}`);
+  if (x.est_gain_bytes) out.push(`<span class="gain-val">−${fmtBytes(x.est_gain_bytes)}</span>`);
+  if (x.n_queued) out.push(`<span class="hdr-txt" title="${plural(x.n_queued, "épisode")} en file">${icon("queue")}${x.n_queued}</span>`);
+  return out.join(" · ");
+}
+// "45 min", "3h20", "12 h", "5 j"
+function fmtDurShort(s) {
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
+  const h = s / 3600;
+  if (h < 10) return `${Math.floor(h)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}`;
+  if (h < 48) return `${Math.round(h)} h`;
+  return `${Math.round(h / 24)} j`;
+}
 function progressChips(x) {
   const out = [];
   if (x.n_candidates) out.push(`<span class="chip warn">${x.n_candidates} à traiter</span>`);
@@ -1217,9 +1235,12 @@ function renderSeriesDetail() {
             ${elig.length ? "" : "disabled"} data-partial="${nSel > 0 && nSel < elig.length ? 1 : 0}"
             aria-label="Sélectionner la saison" title="${elig.length ? `Les ${elig.length} épisodes à traiter` : "Rien à traiter"}">
           ${single ? "" : `<span class="chev">▾</span>`}
+          ${isPhone() ? `
+          <span class="s-title">${se.season != null ? "S" + se.season : "Autres"}</span>
+          <span class="s-line">${seasonLine(se)}</span>` : `
           <span class="s-title">${se.season != null ? "Saison " + se.season : "Autres"}</span>
           <span class="muted small">${fmtBytes(se.size_bytes)}${se.est_gain_bytes ? ` · <span class="gain-val">−${fmtBytes(se.est_gain_bytes)}</span>` : ""}</span>
-          <span class="s-chips">${progressChips(se)}</span>
+          <span class="s-chips">${progressChips(se)}</span>`}
         </div>
         ${open ? `<div class="body">${body}</div>` : ""}
       </div>`;
