@@ -22,9 +22,17 @@ if [ "${1:-}" = "--remove" ]; then
     exit 0
 fi
 
+# Depuis le dépôt : son environnement .venv. Installé avec pipx/pip : la
+# commande `vlo` (le script peut alors être lancé seul, sans le dépôt).
 PY="$ROOT/.venv/bin/python"
-if [ ! -x "$PY" ]; then
-    echo "[VLO] Environnement Python absent : lance d'abord ./start.sh une fois." >&2
+if [ -x "$PY" ]; then
+    EXEC="$PY -m vlo.main --supervise"
+    WORKDIR="$ROOT"
+elif command -v vlo >/dev/null; then
+    EXEC="$(command -v vlo) --supervise"
+    WORKDIR="$HOME"
+else
+    echo "[VLO] Ni environnement .venv (lance ./start.sh une fois) ni commande 'vlo' (pipx install videolibraryoptimizer)." >&2
     exit 1
 fi
 
@@ -48,10 +56,10 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=$ROOT
+WorkingDirectory=$WORKDIR
 EnvironmentFile=-$ENV_FILE
 # --supervise : relance le serveur s'il plante ou ne répond plus.
-ExecStart=$PY -m vlo.main --supervise
+ExecStart=$EXEC
 # Filet de sécurité si le superviseur lui-même s'arrête anormalement.
 Restart=on-failure
 RestartSec=10

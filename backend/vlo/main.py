@@ -26,7 +26,17 @@ from .auth import AuthMiddleware
 from .config import get_settings
 from .deps import AppState, build_app_state
 
-_FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+_HERE = Path(__file__).resolve()
+
+
+def frontend_dir(project_root: Path = _HERE.parents[2], package_dir: Path = _HERE.parent) -> Path:
+    """The web UI: ``frontend/`` of the source/portable tree, else the copy
+    shipped inside the installed package (``vlo/webui``)."""
+    src = project_root / "frontend"
+    return src if src.is_dir() else package_dir / "webui"
+
+
+_FRONTEND_DIR = frontend_dir()
 
 
 @asynccontextmanager
@@ -77,6 +87,19 @@ def create_app(state: AppState | None = None) -> FastAPI:
 app = create_app()
 
 
+def already_running(host: str, port: int) -> bool:
+    """True if a VLO server already answers on this port (second launch)."""
+    import json
+    import urllib.request
+
+    probe = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    try:
+        with urllib.request.urlopen(f"http://{probe}:{port}/api/health", timeout=2) as resp:
+            return json.loads(resp.read()).get("status") == "ok"
+    except (OSError, ValueError):
+        return False
+
+
 def run(argv: list[str] | None = None) -> None:
     """Entry point shared by every launcher (``vlo``, start.sh, start.bat...).
 
@@ -105,7 +128,13 @@ def run(argv: list[str] | None = None) -> None:
         raise SystemExit(_password_cli(set_new=args.set_password))
 
     s = get_settings()
-    url = f"http://{s.host}:{s.port}"
+    local = "127.0.0.1" if s.host in ("0.0.0.0", "::") else s.host
+    url = f"http://{local}:{s.port}"
+    if already_running(s.host, s.port):
+        print(f"[VLO] Déjà lancé : {url}")
+        if args.open_browser:
+            webbrowser.open(url)
+        return
     ffmpeg, ffprobe = s.resolve_binaries()
     if not (Path(ffmpeg).is_file() and Path(ffprobe).is_file()):
         print("[VLO] ATTENTION : ffmpeg/ffprobe introuvable (l'encodage échouera).")

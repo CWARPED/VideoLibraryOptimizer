@@ -102,19 +102,60 @@ les réencoder en **léger mais qualitatif** (4K/HD *light*) en toute sécurité
 
 ## Installation & lancement
 
-### Le plus simple (Windows)
+Au premier lancement, un **assistant** guide les réglages de base (mot de passe,
+ffmpeg, clé TMDB, première analyse).
 
-Double-clic sur **`start.bat`** : il crée l'environnement Python au premier
-lancement, installe les dépendances, démarre le serveur et ouvre le navigateur.
+### Windows
 
-### Le plus simple (Linux)
+Télécharge **`VideoLibraryOptimizer-setup.exe`** depuis la
+[dernière version](https://github.com/CWARPED/VideoLibraryOptimizer/releases/latest)
+et lance-le : raccourci dans le menu Démarrer, lancement au démarrage de Windows
+(option), désinstallation propre. Aucun droit administrateur, Python est inclus,
+ffmpeg est téléchargé par l'assistant.
+
+> Windows affiche « Windows a protégé votre ordinateur » (l'installateur n'est
+> pas signé) : **Informations complémentaires → Exécuter quand même**.
+
+Sans installation : le zip **`VideoLibraryOptimizer-portable.zip`** de la même
+page (extraire, double-clic sur `start.bat`).
+
+### Docker (NAS, serveur)
 
 ```bash
-./start.sh
+docker run -d --name vlo --restart unless-stopped -p 8077:8077 \
+  -e PUID=1000 -e PGID=1000 \
+  -v /chemin/config:/config -v /chemin/work:/work \
+  -v /chemin/vers/Films:/media/Films \
+  ghcr.io/cwarped/videolibraryoptimizer:latest
 ```
 
-Même comportement que `start.bat` : environnement Python créé au premier
-lancement, puis serveur + navigateur.
+Puis ouvre `http://<adresse-du-serveur>:8077` : le premier appareil choisit le
+mot de passe, et la bibliothèque est dans `/media/...`. L'image (amd64 et
+arm64) contient Python et un ffmpeg complet (x265 + SVT-AV1).
+`PUID`/`PGID` = propriétaire donné aux fichiers remplacés (`id -u` / `id -g`).
+`/work` reçoit les fichiers temporaires : un disque rapide, avec la place de
+deux fois ton plus gros film. Exemple `docker compose` :
+[`packaging/docker/docker-compose.yml`](packaging/docker/docker-compose.yml).
+
+### Linux avec pipx
+
+```bash
+pipx install videolibraryoptimizer     # nécessite Python 3.11+ et ffmpeg (x265 + SVT-AV1)
+vlo --open-browser                     # http://127.0.0.1:8077
+```
+
+Les données vont dans `~/.local/share/videolibraryoptimizer`. Démarrage
+automatique (service systemd utilisateur) :
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/CWARPED/VideoLibraryOptimizer/main/packaging/linux/install-service.sh | bash
+```
+
+### Depuis les sources
+
+`start.bat` (Windows) ou `./start.sh` (Linux) : crée l'environnement Python au
+premier lancement, installe les dépendances, démarre le serveur et ouvre le
+navigateur.
 
 ### Manuel
 
@@ -178,15 +219,19 @@ fois, ~80 Mo) ; les lancements suivants sont immédiats. Aucune installation de
 Python n'est requise (un runtime est embarqué). Les mises à jour de ffmpeg se font
 ensuite depuis **Réglages → ffmpeg**.
 
-**Pour le mainteneur** : générer le paquet (nécessite PowerShell 7) :
+**Pour le mainteneur** : tout est construit par GitHub Actions
+(`.github/workflows/release.yml`) quand un tag `vX.Y.Z` est poussé, avec la même
+version dans `pyproject.toml` : zip portable + installateur Windows (Inno Setup,
+`packaging/windows/installer.iss`) dans la release GitHub, image Docker sur
+ghcr.io (et Docker Hub si les secrets `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN`
+existent), paquet sur PyPI (« trusted publishing », environnement `pypi`).
+
+À la main sous Windows (PowerShell 7) :
 
 ```powershell
-pwsh packaging/build_portable.ps1 -Zip
-# -> dist/VideoLibraryOptimizer-portable.zip
+pwsh packaging/build_portable.ps1 -Zip      # -> dist/VideoLibraryOptimizer-portable.zip
+iscc /DAppVersion=0.1.9 packaging\windows\installer.iss   # -> dist/VideoLibraryOptimizer-setup.exe
 ```
-
-Le script télécharge un CPython « embeddable », y installe les dépendances, copie
-`backend/` + `frontend/` + le launcher, et produit le zip.
 
 ## Utilisation
 

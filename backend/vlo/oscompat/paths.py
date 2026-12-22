@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from . import IS_WINDOWS
+
+
+def user_data_dir() -> Path:
+    """Per-user folder for the database, work files and downloaded ffmpeg when
+    the app is installed as a package (pip/pipx) rather than run from its tree."""
+    home = Path.home()
+    if IS_WINDOWS:
+        return Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local") / "VideoLibraryOptimizer"
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "VideoLibraryOptimizer"
+    return Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share") / "videolibraryoptimizer"
 
 
 def exe_name(name: str) -> str:

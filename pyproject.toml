@@ -32,11 +32,12 @@ dev = [
     "ruff>=0.3",
 ]
 
+[project.urls]
+Homepage = "https://github.com/CWARPED/VideoLibraryOptimizer"
+Issues = "https://github.com/CWARPED/VideoLibraryOptimizer/issues"
+
 [project.scripts]
 vlo = "vlo.main:run"
-
-[tool.setuptools.packages.find]
-where = ["backend"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

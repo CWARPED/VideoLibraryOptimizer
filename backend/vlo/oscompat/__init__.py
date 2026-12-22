@@ -25,7 +25,7 @@ FFMPEG_DOWNLOAD_SUPPORTED = IS_WINDOWS
 
 from .install import ffmpeg_install_hint, platform_name
 from .lifetime import bind_process_lifetime, spawn_kwargs
-from .paths import exe_name, long_path
+from .paths import exe_name, long_path, user_data_dir
 from .suspend import resume_process, suspend_process
 
 __all__ = [
@@ -40,4 +40,5 @@ __all__ = [
     "resume_process",
     "spawn_kwargs",
     "suspend_process",
+    "user_data_dir",
 ]

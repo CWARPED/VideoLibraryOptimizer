@@ -22,6 +22,7 @@ if ($Remove) {
 # pythonw = pas de fenêtre console. Venv (installation classique) ou portable.
 $Candidates = @(
     (Join-Path $Root ".venv\Scripts\pythonw.exe"),
+    (Join-Path $Root "runtime\pythonw.exe"),
     (Join-Path $Root "python\pythonw.exe")
 )
 $Py = $Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1

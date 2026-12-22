@@ -8,6 +8,8 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .oscompat import user_data_dir
+
 # Video container extensions we consider part of a library.
 VIDEO_EXTENSIONS: frozenset[str] = frozenset(
     {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".ts", ".m2ts", ".mpg", ".mpeg", ".webm"}
@@ -17,8 +19,21 @@ VIDEO_EXTENSIONS: frozenset[str] = frozenset(
 TRASH_DIRNAME = ".vlo-corbeille"
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def data_root(project_root: Path = _PROJECT_ROOT) -> Path:
+    """Folder holding data/, work/ and ffmpeg/: the app's own tree when run from
+    source or the portable bundle (frontend/ sits at its root), the user's data
+    folder when installed as a package (pip/pipx: site-packages is not a place
+    for a database)."""
+    if (project_root / "frontend").is_dir():
+        return project_root
+    return user_data_dir()
+
+
+_DATA_ROOT = data_root()
 # Where the app downloads its own ffmpeg when none is installed (Windows).
-BUNDLED_FFMPEG_DIR = _PROJECT_ROOT / "ffmpeg" / "bin"
+BUNDLED_FFMPEG_DIR = _DATA_ROOT / "ffmpeg" / "bin"
 
 
 class Settings(BaseSettings):
@@ -26,8 +41,8 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="VLO_", env_file=".env", extra="ignore")
 
-    db_path: Path = Field(default=_PROJECT_ROOT / "data" / "vlo.db")
-    work_dir: Path = Field(default=_PROJECT_ROOT / "work")
+    db_path: Path = Field(default=_DATA_ROOT / "data" / "vlo.db")
+    work_dir: Path = Field(default=_DATA_ROOT / "work")
 
     ffmpeg_path: str = "ffmpeg"
     ffprobe_path: str = "ffprobe"
