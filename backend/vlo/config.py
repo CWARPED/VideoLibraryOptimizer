@@ -17,6 +17,8 @@ VIDEO_EXTENSIONS: frozenset[str] = frozenset(
 TRASH_DIRNAME = ".vlo-corbeille"
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# Where the app downloads its own ffmpeg when none is installed (Windows).
+BUNDLED_FFMPEG_DIR = _PROJECT_ROOT / "ffmpeg" / "bin"
 
 
 class Settings(BaseSettings):
@@ -73,9 +75,18 @@ class Settings(BaseSettings):
 
     def resolve_binaries(self) -> tuple[str, str]:
         """Return (ffmpeg, ffprobe) absolute paths, resolving via PATH if needed."""
-        ffmpeg = shutil.which(self.ffmpeg_path) or self.ffmpeg_path
-        ffprobe = shutil.which(self.ffprobe_path) or self.ffprobe_path
-        return ffmpeg, ffprobe
+        from .oscompat import exe_name
+
+        def find(path: str, name: str) -> str:
+            found = shutil.which(path)
+            if found:
+                return found
+            bundled = BUNDLED_FFMPEG_DIR / exe_name(name)
+            if path == name and bundled.is_file():  # default name: try our own copy
+                return str(bundled)
+            return path
+
+        return find(self.ffmpeg_path, "ffmpeg"), find(self.ffprobe_path, "ffprobe")
 
 
 _settings: Settings | None = None

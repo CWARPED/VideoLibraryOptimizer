@@ -23,8 +23,9 @@ IS_LINUX = sys.platform.startswith("linux")
 # the system package manager.
 FFMPEG_DOWNLOAD_SUPPORTED = IS_WINDOWS
 
+from .install import ffmpeg_install_hint, platform_name
 from .lifetime import bind_process_lifetime, spawn_kwargs
-from .paths import long_path
+from .paths import exe_name, long_path
 from .suspend import resume_process, suspend_process
 
 __all__ = [
@@ -32,7 +33,10 @@ __all__ = [
     "IS_LINUX",
     "IS_WINDOWS",
     "bind_process_lifetime",
+    "exe_name",
+    "ffmpeg_install_hint",
     "long_path",
+    "platform_name",
     "resume_process",
     "spawn_kwargs",
     "suspend_process",

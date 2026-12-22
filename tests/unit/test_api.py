@@ -523,3 +523,82 @@ def test_copy_to_work_setting_roundtrip(client):
     assert c.get("/api/settings").json()["encoding"]["copy_to_work"] is True
     assert c.put("/api/settings", json={"copy_to_work": False}).status_code == 200
     assert c.get("/api/settings").json()["encoding"]["copy_to_work"] is False
+
+
+def test_onboarding_flag(client):
+    c, _ = client
+    assert c.get("/api/settings").json()["onboarding_done"] is False  # fresh install
+    assert c.put("/api/settings", json={"onboarding_done": True}).status_code == 200
+    assert c.get("/api/settings").json()["onboarding_done"] is True
+
+
+def test_onboarding_skipped_for_existing_installs(client, tmp_path):
+    c, state = client
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    state.scan_repo.record_scan_root(str(lib), 1.0, 3)
+    assert c.get("/api/settings").json()["onboarding_done"] is True
+
+
+def test_ffmpeg_download_installs_our_copy_and_rebinds(client, tmp_path, monkeypatch):
+    from vlo import config, ffmpeg_dist
+    from vlo.api import routes_settings
+    from vlo.oscompat import exe_name
+
+    c, state = client
+    bundled = tmp_path / "ff" / "bin"
+    monkeypatch.setattr(routes_settings, "BUNDLED_FFMPEG_DIR", bundled)
+    monkeypatch.setattr(config, "BUNDLED_FFMPEG_DIR", bundled)
+    monkeypatch.setattr(routes_settings, "_FFMPEG_UPDATE_SUPPORTED", True)
+    state.settings.ffmpeg_path, state.settings.ffprobe_path = "ffmpeg-absent-x", "ffprobe-absent-x"
+
+    def fake_download(dest, force=False):
+        dest.mkdir(parents=True, exist_ok=True)
+        for n in ("ffmpeg", "ffprobe"):
+            (dest / exe_name(n)).write_text("bin")
+        return dest / exe_name("ffmpeg")
+    monkeypatch.setattr(ffmpeg_dist, "download_latest", fake_download)
+    monkeypatch.setattr(ffmpeg_dist, "current_info", lambda p: {"version": "7.1", "build_date": None})
+    r = c.post("/api/ffmpeg/update")
+    assert r.status_code == 200, r.text
+    assert state.job_manager._ffmpeg == str(bundled / exe_name("ffmpeg"))
+    assert state.probe_service._ffprobe == str(bundled / exe_name("ffprobe"))
+    assert state.preview.ffmpeg == str(bundled / exe_name("ffmpeg"))
+
+
+def test_bundled_ffmpeg_found_when_not_on_path(tmp_path, monkeypatch):
+    from vlo import config
+    from vlo.config import Settings
+    from vlo.oscompat import exe_name
+
+    bundled = tmp_path / "bin"
+    bundled.mkdir()
+    for n in ("ffmpeg", "ffprobe"):
+        (bundled / exe_name(n)).write_text("x")
+    monkeypatch.setattr(config, "BUNDLED_FFMPEG_DIR", bundled)
+    monkeypatch.setattr(config.shutil, "which", lambda _p: None)
+    assert Settings().resolve_binaries() == (str(bundled / exe_name("ffmpeg")),
+                                             str(bundled / exe_name("ffprobe")))
+
+
+def test_tmdb_test_endpoint(client, monkeypatch):
+    from vlo.metadata import tmdb
+
+    c, _ = client
+    monkeypatch.setattr(tmdb.TmdbClient, "check_key", lambda self: self._api_key == "good")
+    assert c.post("/api/tmdb/test", json={"api_key": " good "}).json() == {"ok": True}
+    assert c.post("/api/tmdb/test", json={"api_key": "bad"}).json() == {"ok": False}
+
+
+def test_ffmpeg_install_hint_per_distro(tmp_path):
+    import pytest
+
+    from vlo.oscompat import IS_LINUX
+    from vlo.oscompat.install import ffmpeg_install_hint
+    if not IS_LINUX:
+        pytest.skip("Linux distributions only")
+    f = tmp_path / "os-release"
+    f.write_text('ID=bazzite\nID_LIKE="fedora"\n')
+    assert "dnf" in ffmpeg_install_hint(f)
+    f.write_text("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n")
+    assert "apt" in ffmpeg_install_hint(f)

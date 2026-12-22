@@ -690,3 +690,49 @@ dialog.ask .ask-btns { display: flex; flex-direction: column; gap: 8px; }
 dialog.ask .ask-btns .btn { flex-direction: column; align-items: flex-start; height: auto; padding: 10px 14px; text-align: left; }
 dialog.ask .ask-btns .btn small { font-weight: 400; opacity: .75; font-size: 12px; }
 dialog.ask .ask-btns .btn[data-i="-1"] { align-items: center; }
+
+/* ---------- first-run assistant ---------------------------------------- */
+body.onb-open { overflow: hidden; }
+.onb { position: fixed; inset: 0; z-index: 90; background: rgba(6, 9, 16, .82); backdrop-filter: blur(4px);
+  display: grid; place-items: center; padding: 16px; }
+.onb-card { width: 100%; max-width: 560px; max-height: calc(100dvh - 32px); overflow-y: auto; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 16px; padding: 18px 22px 22px; box-shadow: 0 20px 60px rgba(0, 0, 0, .5); }
+.onb-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.onb-dots { display: flex; gap: 6px; }
+.onb-dots span { width: 8px; height: 8px; border-radius: 50%; background: var(--line-2); }
+.onb-dots span.done { background: var(--good); }
+.onb-dots span.on { background: var(--accent); width: 22px; border-radius: 4px; }
+.onb-skip, .onb-later { background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 3px; padding: 8px 0; }
+.onb-later { display: block; margin: 10px auto 0; }
+.onb-body h2 { margin: 0 0 10px; font-size: 20px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.onb-body h2 .ic { width: 20px; height: 20px; color: var(--accent); }
+.onb-body p { margin: 0 0 12px; line-height: 1.5; }
+.onb-logo { width: 52px; height: 52px; display: block; margin: 0 0 10px; }
+.onb-how { margin: 0 0 14px; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; line-height: 1.45; }
+.onb-how a { color: var(--accent); }
+.onb-body input[type=text], .onb-body input[type=password] { width: 100%; font-size: 16px; padding: 11px 13px; margin-bottom: 8px; }
+.onb-row { display: flex; gap: 8px; align-items: flex-start; }
+.onb-row input { flex: 1; min-width: 0; }
+.onb-nav { display: flex; justify-content: space-between; gap: 10px; margin-top: 16px; }
+.onb-nav .btn { min-height: 44px; }
+.onb-ok { color: var(--good); font-weight: 600; }
+.onb-warn { color: var(--warn); }
+.onb-err { color: var(--bad); min-height: 1.2em; font-size: 13.5px; margin: 2px 0 8px; }
+.onb-err.onb-ok { color: var(--good); }
+.onb-cmd { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  font-size: 13px; white-space: pre-wrap; word-break: break-all; user-select: all; margin: 0 0 10px; }
+.onb-choice { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.onb-choice label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 10px; cursor: pointer; background: var(--panel-2); }
+.onb-choice label:has(input:checked) { border-color: var(--accent); }
+.onb-choice input { margin-top: 3px; }
+.onb-choice small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; line-height: 1.4; }
+.onb-label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.spin { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 760px) {
+  .onb { padding: 0; place-items: stretch; }
+  .onb-card { max-height: none; height: 100dvh; border-radius: 0; border: 0; padding: 14px 16px 24px; }
+}

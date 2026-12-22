@@ -132,6 +132,11 @@ def ensure_ffmpeg(dest_dir: Path | str, *, url: str | None = None) -> Path:
     return download_latest(dest_dir, url=url, force=False)
 
 
+def has_required_encoders(ffmpeg_path: str) -> bool:
+    """True if this ffmpeg can encode both x265 and SVT-AV1."""
+    return _has_required_encoders(ffmpeg_path)
+
+
 def _has_required_encoders(ffmpeg_path: str) -> bool:
     try:
         out = subprocess.run(

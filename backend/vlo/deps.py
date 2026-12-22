@@ -85,6 +85,13 @@ class AppState:
     auth: AuthService | None = None
     preview: PreviewService = field(default_factory=lambda: PreviewService("ffmpeg", "ffprobe"))
 
+    def set_ffmpeg(self, ffmpeg: str, ffprobe: str) -> None:
+        """Use a newly installed ffmpeg/ffprobe without restarting."""
+        self.settings.ffmpeg_path, self.settings.ffprobe_path = ffmpeg, ffprobe
+        self.job_manager._ffmpeg, self.job_manager._ffprobe = ffmpeg, ffprobe
+        self.probe_service._ffprobe = ffprobe
+        self.preview.ffmpeg, self.preview.ffprobe = ffmpeg, ffprobe
+
     # --- scoring config (persisted settings override env defaults) ------
     def scoring_config(self) -> ScoringConfig:
         s = self.settings

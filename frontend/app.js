@@ -100,6 +100,7 @@ const ICON_PATHS = {
   broom: '<path d="M14 4 9 14M5 20l4-6 6 3-2 3z"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
@@ -2843,7 +2844,14 @@ async function renderSettings() {
         <button class="btn ghost" id="ff-check">${icon("refresh")}Vérifier</button>
         <button class="btn" id="ff-update">Mettre à jour ffmpeg</button>
       </div>
+    </div>
+
+    <div class="panel">
+      <h3>Assistant de démarrage</h3>
+      <div class="section-hint">Revoir l'explication et refaire les réglages de base (mot de passe, ffmpeg, TMDB, bibliothèque).</div>
+      <button class="btn ghost" id="set-onb">Relancer l'assistant</button>
     </div>`;
+  document.getElementById("set-onb").addEventListener("click", () => showOnboarding());
 
   const save = async (payload, msg) => {
     try { await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) }); toast(msg); }
@@ -3036,4 +3044,5 @@ async function loadFfmpegInfo() {
   loadStats();
   loadSysmon();
   await route();
+  try { if ((await api("/api/settings")).onboarding_done === false) showOnboarding(); } catch (_) {}
 })();

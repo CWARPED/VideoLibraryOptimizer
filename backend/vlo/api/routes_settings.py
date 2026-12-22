@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
 from .. import ffmpeg_dist
+from ..config import BUNDLED_FFMPEG_DIR
 from ..core.models import EncodeProfile
 from ..metadata.keywords import DEFAULT_ANIMATION_KEYWORDS
-from ..oscompat import FFMPEG_DOWNLOAD_SUPPORTED
+from ..metadata.tmdb import TmdbClient
+from ..oscompat import FFMPEG_DOWNLOAD_SUPPORTED, exe_name, ffmpeg_install_hint, platform_name
 from .common import get_state
 from .schemas import ProfileUpdate, SettingsUpdate
 
@@ -23,7 +27,7 @@ _SCORING_KEYS = (
 _KV_KEYS = (
     "tmdb_api_key", "tmdb_enabled", "animation_keywords",
     "max_parallel_encodes", "filename_tag", "rewrite_codec_tags",
-    "scan_workers", "trash_days", "copy_to_work",
+    "scan_workers", "trash_days", "copy_to_work", "onboarding_done",
 )
 
 
@@ -32,6 +36,11 @@ def _bands_json(repo, content_type: str) -> list[dict]:
         {"height_min": a, "height_max": b, "bpp_target": c}
         for a, b, c in repo.reference_bands(content_type)
     ]
+
+
+def _onboarding_done(state) -> bool:
+    done = state.settings_repo.get("onboarding_done", None)
+    return bool(done) if done is not None else bool(state.scan_repo.list_scan_roots())
 
 
 @router.get("/settings")
@@ -62,6 +71,9 @@ async def get_settings_endpoint(request: Request):
             "copy_to_work": repo.get("copy_to_work", s.copy_to_work),
         },
         "trash_days": repo.get("trash_days", s.trash_days),
+        # First-run assistant: done once finished/skipped. Installs that already
+        # scanned a library (before the assistant existed) never see it.
+        "onboarding_done": _onboarding_done(state),
         "work_dir": repo.get("work_dir", str(s.work_dir)),
         "duration_tolerance_pct": s.duration_tolerance_pct,
     }
@@ -123,9 +135,10 @@ async def update_profile(name: str, update: ProfileUpdate, request: Request):
 _FFMPEG_UPDATE_SUPPORTED = FFMPEG_DOWNLOAD_SUPPORTED
 
 
-def _ffmpeg_info_blocking(ffmpeg: str) -> dict:
+def _ffmpeg_info_blocking(ffmpeg: str, ffprobe: str | None = None) -> dict:
     """Gather ffmpeg version + remote release info (blocking subprocess/network)."""
     info = ffmpeg_dist.current_info(ffmpeg)
+    probe_ok = ffprobe is None or bool(shutil.which(ffprobe) or Path(ffprobe).is_file())
     rel = ffmpeg_dist.latest_release() if _FFMPEG_UPDATE_SUPPORTED else None
     update = None
     if info and info.get("build_date") and rel and rel.get("published_at"):
@@ -140,15 +153,20 @@ def _ffmpeg_info_blocking(ffmpeg: str) -> dict:
         "latest_published_at": rel["published_at"] if rel else None,
         "update_available": update,
         "update_supported": _FFMPEG_UPDATE_SUPPORTED,
+        # found = ffmpeg AND ffprobe usable; encoders_ok = x265 + SVT-AV1 built in.
+        "found": bool(info) and probe_ok,
+        "encoders_ok": bool(info) and ffmpeg_dist.has_required_encoders(ffmpeg),
+        "platform": platform_name(),
+        "install_hint": ffmpeg_install_hint(),
     }
 
 
 @router.get("/ffmpeg")
 async def ffmpeg_info(request: Request):
     """Current ffmpeg version + whether a newer build is available."""
-    ffmpeg, _ = get_state(request).settings.resolve_binaries()
+    ffmpeg, ffprobe = get_state(request).settings.resolve_binaries()
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _ffmpeg_info_blocking, ffmpeg)
+    return await loop.run_in_executor(None, _ffmpeg_info_blocking, ffmpeg, ffprobe)
 
 
 @router.post("/ffmpeg/update")
@@ -167,7 +185,8 @@ async def ffmpeg_update(request: Request):
             detail="Un encodage est en cours ; impossible de mettre à jour ffmpeg maintenant.",
         )
     ffmpeg, _ = state.settings.resolve_binaries()
-    dest = Path(ffmpeg).parent if Path(ffmpeg).is_absolute() else Path("ffmpeg/bin")
+    # Update the copy in use, or (none installed yet) download our own.
+    dest = Path(ffmpeg).parent if Path(ffmpeg).is_file() else BUNDLED_FFMPEG_DIR
     loop = asyncio.get_running_loop()
     try:
         await loop.run_in_executor(
@@ -175,5 +194,19 @@ async def ffmpeg_update(request: Request):
         )
     except ffmpeg_dist.FfmpegFetchError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    info = ffmpeg_dist.current_info(str(dest / "ffmpeg.exe"))
+    new_ffmpeg = dest / exe_name("ffmpeg")
+    state.set_ffmpeg(str(new_ffmpeg), str(dest / exe_name("ffprobe")))
+    info = ffmpeg_dist.current_info(str(new_ffmpeg))
     return {"ok": True, "version": info["version"] if info else None}
+
+
+class TmdbTest(BaseModel):
+    api_key: str
+
+
+@router.post("/tmdb/test")
+async def tmdb_test(body: TmdbTest):
+    """Check a TMDB API key: {ok: true|false|null} (null = TMDB unreachable)."""
+    loop = asyncio.get_running_loop()
+    ok = await loop.run_in_executor(None, TmdbClient(body.api_key.strip()).check_key)
+    return {"ok": ok}

@@ -8,6 +8,11 @@ from pathlib import Path
 from . import IS_WINDOWS
 
 
+def exe_name(name: str) -> str:
+    """Executable file name: ``ffmpeg.exe`` on Windows, ``ffmpeg`` elsewhere."""
+    return f"{name}.exe" if IS_WINDOWS else name
+
+
 def long_path(path: Path | str) -> str:
     r"""Path string safe for shutil/os operations on very long paths.
 
