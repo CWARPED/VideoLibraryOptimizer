@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from ..config import VIDEO_EXTENSIONS
+from ..config import TRASH_DIRNAME, VIDEO_EXTENSIONS
 from ..core.errors import ProbeError
 from ..core.models import Classification, MediaFile, ProbeResult, ScoreResult
 from ..storage.repo_scan import ScanRepo
@@ -50,10 +50,12 @@ class ScanProgress:
 
 def iter_video_files(root: str) -> Iterator[FileEntry]:
     """Yield every video file under ``root`` (recursive), with size and mtime."""
-    for dirpath, _dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        # Never offer the app's own trash or work files as library content.
+        dirnames[:] = [d for d in dirnames if d != TRASH_DIRNAME]
         for name in filenames:
             ext = os.path.splitext(name)[1].lower()
-            if ext not in VIDEO_EXTENSIONS:
+            if ext not in VIDEO_EXTENSIONS or ".vlo-tmp." in name or name.endswith(".vlo-undo"):
                 continue
             full = os.path.join(dirpath, name)
             try:

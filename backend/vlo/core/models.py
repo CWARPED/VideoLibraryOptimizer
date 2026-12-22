@@ -157,6 +157,9 @@ class Job:
     work_dir: str | None = None
     out_path_local: str | None = None
     size_src_bytes: int | None = None
+    # Source fingerprint taken when it was copied in: the replace step refuses to
+    # run if the original changed since (e.g. Radarr/Sonarr upgraded it).
+    src_mtime_ns: int | None = None
     size_out_bytes: int | None = None
     gain_bytes: int | None = None
     validation_json: str | None = None

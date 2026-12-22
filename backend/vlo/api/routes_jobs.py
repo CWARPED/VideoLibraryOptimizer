@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..core.enums import JobState
+from ..jobs.pipeline import SourceChangedError
 from .common import get_state
 from .schemas import BatchRequest, job_to_dict
 
@@ -59,9 +60,11 @@ async def list_jobs(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="invalid state") from exc
     jobs = repo.list(state=js, batch_id=batch_id)
+    mgr = get_state(request).job_manager
+    restorable = mgr.restorable_job_ids()
     return {
-        "jobs": [job_to_dict(j) for j in jobs],
-        "paused": get_state(request).job_manager.is_paused(),
+        "jobs": [{**job_to_dict(j), "restorable": j.id in restorable} for j in jobs],
+        "paused": mgr.is_paused(),
     }
 
 
@@ -97,7 +100,7 @@ async def confirm_job(job_id: int, request: Request):
     mgr = state.job_manager
     try:
         job = await mgr.confirm(job_id)
-    except ValueError as exc:
+    except (ValueError, SourceChangedError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -106,6 +109,49 @@ async def confirm_job(job_id: int, request: Request):
     if job.media_file_id is not None:
         await state.refresh_media_file(job.media_file_id)
     return job_to_dict(job)
+
+
+@router.post("/jobs/{job_id}/restore")
+async def restore_job(job_id: int, request: Request):
+    """Undo a replacement: the original comes back from the trash."""
+    state = get_state(request)
+    try:
+        job = await state.job_manager.restore(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"restauration impossible : {exc}") from exc
+    if job.media_file_id is not None:
+        await state.refresh_media_file(job.media_file_id, reencoded=False)
+    return job_to_dict(job)
+
+
+@router.get("/trash")
+async def get_trash(request: Request):
+    mgr = get_state(request).job_manager
+    return {**mgr.trash_summary(), "items": [e.to_dict() for e in mgr.trash_entries()]}
+
+
+@router.post("/trash/{entry_id}/restore")
+async def restore_trash_entry(entry_id: int, request: Request):
+    state = get_state(request)
+    entry = state.job_manager._trash.get(entry_id)
+    try:
+        await state.job_manager.restore_entry(entry_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"restauration impossible : {exc}") from exc
+    if entry is not None and entry.media_file_id is not None:
+        await state.refresh_media_file(entry.media_file_id, reencoded=False)
+    return {"ok": True}
+
+
+@router.post("/trash/empty")
+async def empty_trash(request: Request):
+    """Delete every original in the trash now (irreversible)."""
+    n, freed = await get_state(request).job_manager.purge_trash(all_items=True)
+    return {"ok": True, "deleted": n, "freed_bytes": freed}
 
 
 @router.post("/jobs/{job_id}/reject")

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 import threading
 import time
@@ -30,10 +31,12 @@ from ..encode.ffmpeg_cmd import build_encode_command, build_subtitle_mux_command
 from ..encode.profiles import params_for, resolve_encode_params
 from ..encode.runner import EncodeProgress, EncodeRunner
 from ..encode.validate import validate_output
-from ..oscompat import resume_process, suspend_process
+from ..oscompat import long_path, resume_process, suspend_process
+from ..storage import repo_trash
 from ..storage.repo_jobs import JobsRepo
 from ..storage.repo_scan import ScanRepo
 from ..storage.repo_settings import SettingsRepo
+from ..storage.repo_trash import TrashRepo
 from ..ws.broadcaster import Broadcaster
 from . import pipeline
 from .diskspace import ensure_space
@@ -59,9 +62,11 @@ class JobManager:
         decode_check: DecodeCheckFn | None = None,
         audio_end_check: AudioEndFn | None = None,
         now_fn: Callable[[], float] | None = None,
+        trash_repo: TrashRepo | None = None,
     ) -> None:
         self._settings = settings
         self._jobs = jobs_repo
+        self._trash = trash_repo or TrashRepo(jobs_repo._db)
         self._scan = scan_repo
         self._cfg_repo = settings_repo
         self._bus = broadcaster
@@ -92,11 +97,14 @@ class JobManager:
         self._pids: dict[int, int] = {}  # job_id -> ffmpeg pid (for pause/resume)
         self._last_progress: dict[int, float] = {}
         self._last_progress_t: dict[int, float] = {}
+        self._trash_task: asyncio.Task | None = None
 
     # --- lifecycle ------------------------------------------------------
     async def start(self) -> None:
+        self._recover_replacements()
         requeued = self._jobs.reset_interrupted()
         self._dispatcher = asyncio.create_task(self._run_dispatcher(), name="vlo-dispatcher")
+        self._trash_task = asyncio.create_task(self._trash_loop(), name="vlo-trash")
         if requeued or self._jobs.next_queued() is not None:
             self._wake.set()
 
@@ -109,6 +117,8 @@ class JobManager:
             *self._copying.values(), *self._encoding.values(), *self._validating.values(),
         ]:
             task.cancel()
+        if self._trash_task is not None:
+            self._trash_task.cancel()
         if self._dispatcher is not None:
             self._dispatcher.cancel()
             try:
@@ -168,6 +178,17 @@ class JobManager:
 
     # --- user actions ---------------------------------------------------
     async def confirm(self, job_id: int) -> Job:
+        """Replace the original by the validated output (verified copy + trash).
+
+        Order of operations, each step reversible until the last:
+        1. copy the output next to the original as ``*.vlo-tmp.mkv`` and verify it
+           byte for byte (COPYING_BACK);
+        2. check the original is still the file that was encoded;
+        3. move the original to the trash (instant rename on the same share);
+        4. rename the temp file to its final name.
+        Any failure before step 4 leaves the library exactly as it was and puts
+        the job back to AWAITING_CONFIRMATION so it can simply be retried.
+        """
         job = self._require(job_id, JobState.AWAITING_CONFIRMATION)
         loop = asyncio.get_running_loop()
         dest = Path(job.source_path)
@@ -177,18 +198,30 @@ class JobManager:
             raise EncodeError("local output missing for confirmation")
 
         final_stem, _ = self._output_naming(job)
-        self._set_state(job_id, JobState.COPYING_BACK)
+        final = pipeline.final_output_path(dest, final_stem)
+        tmp = final.with_name(final.stem + ".vlo-tmp.mkv")
+        self._set_state(job_id, JobState.COPYING_BACK, error_message=None)
         try:
+            if final != dest and final.exists():
+                raise OSError(f"« {final.name} » existe déjà à côté de l'original")
             ensure_space(
                 dest.parent, out_local.stat().st_size,
                 margin_bytes=self._settings.disk_space_margin_bytes,
             )
+            await loop.run_in_executor(None, pipeline.copy_verified, out_local, tmp)
             self._set_state(job_id, JobState.REPLACING)
-            final = await loop.run_in_executor(
-                None, pipeline.safe_replace, out_local, dest, final_stem
-            )
+            await loop.run_in_executor(None, self._swap_blocking, job, tmp, dest, final)
+        except pipeline.SourceChangedError as exc:
+            self._cleanup_workdir(job)
+            self._set_state(job_id, JobState.FAILED, error_message=str(exc),
+                            finished_at=self._now())
+            raise
         except (OSError, DiskSpaceError) as exc:
-            self._set_state(job_id, JobState.FAILED, error_message=f"replace failed: {exc}")
+            logger.warning("job %s: replace aborted, library untouched: %s", job_id, exc)
+            self._set_state(
+                job_id, JobState.AWAITING_CONFIRMATION,
+                error_message=f"Remplacement impossible, rien n'a été modifié : {exc}",
+            )
             raise
 
         # Update the cache so the new file (possibly new name) is tracked.
@@ -201,10 +234,213 @@ class JobManager:
         self._record_gain(job)
         return self._jobs.get(job_id)  # type: ignore[return-value]
 
-    def _record_gain(self, job: Job) -> None:
+    def _trash_days(self) -> float:
+        v = self._cfg_repo.get("trash_days", self._settings.trash_days)
+        try:
+            return max(0.0, float(v))
+        except (TypeError, ValueError):
+            return float(self._settings.trash_days)
+
+    def _library_root(self, path: Path) -> Path | None:
+        """The scanned library folder containing ``path`` (deepest match)."""
+        p = os.path.normcase(os.path.abspath(str(path)))
+        best: str | None = None
+        for r in self._scan.list_scan_roots():
+            disp = r["display_path"]
+            norm = os.path.normcase(os.path.abspath(disp)).rstrip("\\/")
+            if (p.startswith(norm + os.sep)) and (best is None or len(disp) > len(best)):
+                best = disp
+        return Path(os.path.abspath(best)) if best else None
+
+    def _swap_blocking(self, job: Job, tmp: Path, dest: Path, final: Path) -> None:
+        """Steps 2-4 of :meth:`confirm` (runs in a worker thread)."""
+        try:
+            pipeline.ensure_unchanged(dest, job.size_src_bytes, job.src_mtime_ns)
+        except pipeline.SourceChangedError:
+            pipeline._silent_remove(str(tmp))
+            raise
+        if self._trash_days() <= 0:  # trash disabled: replace and delete
+            os.replace(long_path(tmp), long_path(final))
+            if dest != final and dest.exists():
+                os.remove(long_path(dest))
+            return
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self._now()))
+        trash_path = pipeline.trash_path_for(dest, self._library_root(dest), stamp)
+        # Journal first: a crash from here on is reconciled at next startup.
+        entry = self._trash.add_pending(
+            job_id=job.id, media_file_id=job.media_file_id, original_path=str(dest),
+            trash_path=str(trash_path), final_path=str(final),
+            size_bytes=job.size_src_bytes or 0, now=self._now(),
+        )
+        try:
+            pipeline.move(dest, trash_path)
+        except OSError:
+            self._trash.delete(entry)
+            pipeline._silent_remove(str(tmp))
+            raise
+        try:
+            os.replace(long_path(tmp), long_path(final))
+        except OSError:
+            pipeline.move(trash_path, dest)  # put the original back
+            self._trash.delete(entry)
+            pipeline._silent_remove(str(tmp))
+            raise
+        self._trash.set_status(entry, repo_trash.DONE)
+        logger.info("job %s: replaced; original kept in trash: %s", job.id, trash_path)
+
+    async def restore(self, job_id: int) -> Job:
+        """Undo a replacement: put the original back from the trash."""
+        self._require(job_id, JobState.DONE)
+        entry = self._trash.latest_for_job(job_id)
+        if entry is None or entry.status != repo_trash.DONE:
+            raise ValueError("aucun original en corbeille pour ce job")
+        await self.restore_entry(entry.id)
+        return self._jobs.get(job_id)  # type: ignore[return-value]
+
+    async def restore_entry(self, entry_id: int) -> None:
+        """Restore one trashed original (works even after the job was cleared)."""
+        entry = self._trash.get(entry_id)
+        if entry is None or entry.status != repo_trash.DONE:
+            raise ValueError("cet original n'est plus dans la corbeille")
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._restore_blocking, entry)
+        self._trash.set_status(entry.id, repo_trash.RESTORED, self._now())
+        if entry.media_file_id is not None:
+            st = os.stat(long_path(entry.original_path))
+            self._scan.update_path(entry.media_file_id, entry.original_path,
+                                   st.st_size, st.st_mtime)
+            self._scan.clear_reencoded(entry.media_file_id)
+        job = self._jobs.get(entry.job_id) if entry.job_id is not None else None
+        if job is not None and job.state == JobState.DONE:
+            self._record_gain(job, sign=-1)
+            self._set_state(job.id, JobState.RESTORED, finished_at=self._now())  # type: ignore[arg-type]
+        logger.info("trash %s: original restored to %s", entry.id, entry.original_path)
+
+    def trash_entries(self) -> list[repo_trash.TrashEntry]:
+        return self._trash.list(repo_trash.DONE)
+
+    @staticmethod
+    def _restore_blocking(entry: repo_trash.TrashEntry) -> None:
+        trash_path, original = Path(entry.trash_path), Path(entry.original_path)
+        final = Path(entry.final_path)
+        if not trash_path.exists():
+            raise ValueError("l'original n'est plus dans la corbeille")
+        if original != final and original.exists():
+            raise ValueError(f"« {original.name} » existe déjà : restauration annulée")
+        aside = final.with_name(final.name + ".vlo-undo") if final.exists() else None
+        if aside is not None:
+            os.replace(long_path(final), long_path(aside))
+        try:
+            pipeline.move(trash_path, original)
+        except OSError:
+            if aside is not None:
+                os.replace(long_path(aside), long_path(final))
+            raise
+        if aside is not None:
+            os.remove(long_path(aside))
+        _prune_trash_dirs(trash_path)
+
+    # --- trash housekeeping ---------------------------------------------
+    def trash_summary(self) -> dict:
+        entries = self._trash.list(repo_trash.DONE)
+        return {
+            "days": self._trash_days(),
+            "count": len(entries),
+            "size_bytes": sum(e.size_bytes for e in entries),
+            "oldest_at": entries[0].created_at if entries else None,
+        }
+
+    def restorable_job_ids(self) -> set[int]:
+        return self._trash.restorable_job_ids()
+
+    def _purge_blocking(self, older_than_s: float | None) -> tuple[int, int]:
+        now = self._now()
+        n = freed = 0
+        for e in self._trash.list(repo_trash.DONE):
+            if older_than_s is not None and now - e.created_at < older_than_s:
+                continue
+            path = Path(e.trash_path)
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:  # NAS offline: retry on the next pass
+                logger.warning("trash: could not delete %s: %s", path, exc)
+                continue
+            _prune_trash_dirs(path)
+            self._trash.set_status(e.id, repo_trash.PURGED, now)
+            n += 1
+            freed += e.size_bytes
+        if n:
+            logger.info("trash: %d original(s) deleted, %d bytes freed", n, freed)
+        return n, freed
+
+    async def purge_trash(self, *, all_items: bool = False) -> tuple[int, int]:
+        days = self._trash_days()
+        older = None if all_items or days <= 0 else days * 86400
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._purge_blocking, older)
+
+    async def _trash_loop(self) -> None:
+        while not self._stopping:
+            try:
+                await self.purge_trash()
+            except Exception as exc:  # noqa: BLE001 - housekeeping must never kill the app
+                logger.warning("trash: purge failed: %s", exc)
+            await asyncio.sleep(3600)
+
+    def _recover_replacements(self) -> None:
+        """Reconcile jobs that were mid-replacement when the app stopped."""
+        for job in self._jobs.list_in_states([JobState.COPYING_BACK, JobState.REPLACING]):
+            assert job.id is not None
+            dest = Path(job.source_path)
+            final_stem, _ = self._output_naming(job)
+            final = pipeline.final_output_path(dest, final_stem)
+            tmp = final.with_name(final.stem + ".vlo-tmp.mkv")
+            entry = self._trash.latest_for_job(job.id)
+            if entry is not None and entry.status == repo_trash.PENDING:
+                trash_path = Path(entry.trash_path)
+                if trash_path.exists():
+                    if final.exists() and not tmp.exists():
+                        # The swap completed just before the stop.
+                        self._trash.set_status(entry.id, repo_trash.DONE)
+                        if job.media_file_id is not None:
+                            st = final.stat()
+                            self._scan.update_path(job.media_file_id, str(final),
+                                                   st.st_size, st.st_mtime)
+                        self._cleanup_workdir(job)
+                        self._jobs.update(job.id, state=JobState.DONE, finished_at=self._now())
+                        self._record_gain(job)
+                        logger.info("job %s: recovered a completed replacement", job.id)
+                        continue
+                    if dest.exists():
+                        # Should not happen; never overwrite: keep the original in
+                        # the trash (restorable) and let the user decide.
+                        self._trash.set_status(entry.id, repo_trash.DONE)
+                        pipeline._silent_remove(str(tmp))
+                        self._jobs.update(job.id, state=JobState.FAILED, error_message=(
+                            "Remplacement interrompu : l'original est en corbeille "
+                            f"({trash_path})"))
+                        continue
+                    pipeline.move(trash_path, dest)  # undo the half-done swap
+                    _prune_trash_dirs(trash_path)
+                self._trash.delete(entry.id)
+            pipeline._silent_remove(str(tmp))
+            out_ok = bool(job.out_path_local) and Path(job.out_path_local).exists()
+            self._jobs.update(
+                job.id,
+                state=(JobState.AWAITING_CONFIRMATION if out_ok else JobState.FAILED),
+                error_message=("Remplacement interrompu (arrêt de l'application) : "
+                               "rien n'a été modifié, tu peux revalider."
+                               if out_ok else "Remplacement interrompu et sortie locale perdue."),
+            )
+            logger.warning("job %s: interrupted replacement rolled back", job.id)
+
+    def _record_gain(self, job: Job, sign: int = 1) -> None:
         """Accumulate persistent space-saved stats (survive queue cleanup)."""
-        total = (self._cfg_repo.get("total_gain_bytes", 0) or 0) + (job.gain_bytes or 0)
-        done = (self._cfg_repo.get("total_encodes_done", 0) or 0) + 1
+        total = (self._cfg_repo.get("total_gain_bytes", 0) or 0) + sign * (job.gain_bytes or 0)
+        done = (self._cfg_repo.get("total_encodes_done", 0) or 0) + sign
+        total, done = max(0, total), max(0, done)
         self._cfg_repo.set("total_gain_bytes", total)
         self._cfg_repo.set("total_encodes_done", done)
         self._bus.publish({
@@ -452,6 +688,7 @@ class JobManager:
         )
         if not source.exists():
             raise EncodeError(f"source file not found: {source}")
+        size_before, mtime_before = pipeline.fingerprint(source)
         try:
             local_src = await loop.run_in_executor(
                 None, pipeline.copy_into, source, work, cancel_event
@@ -466,6 +703,15 @@ class JobManager:
             self._cleanup_workdir(job)
             self._set_state(job.id, JobState.CANCELLED, finished_at=self._now())
             return
+        # The source must not have changed during the copy, and the local copy
+        # must be complete (a NAS hiccup can end a read early without an error).
+        if pipeline.fingerprint(source) != (size_before, mtime_before):
+            self._cleanup_workdir(job)
+            raise EncodeError("l'original a changé pendant la copie (Radarr/Sonarr ?) : réessaie")
+        if local_src.stat().st_size != size_before:
+            self._cleanup_workdir(job)
+            raise EncodeError("copie locale incomplète (connexion au NAS interrompue ?)")
+        self._jobs.update(job.id, size_src_bytes=size_before, src_mtime_ns=mtime_before)
         logger.info("job %s: staged locally, READY (%s)", job.id, local_src)
         self._set_state(job.id, JobState.READY)
 
@@ -701,6 +947,14 @@ class JobManager:
     def _cleanup_workdir(self, job: Job) -> None:
         if job.work_dir:
             shutil.rmtree(job.work_dir, ignore_errors=True)
+
+
+def _prune_trash_dirs(trash_file: Path) -> None:
+    """Remove the now-empty trash folders above ``trash_file`` (keeps the library)."""
+    for anc in trash_file.parents:
+        if anc.name == pipeline.TRASH_DIRNAME:
+            pipeline.remove_empty_dirs(trash_file.parent, anc.parent)
+            return
 
 
 def _json(obj) -> str:

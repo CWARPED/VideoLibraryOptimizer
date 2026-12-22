@@ -145,6 +145,14 @@ class ScanRepo:
             )
             self._db.conn.commit()
 
+    def clear_reencoded(self, file_id: int) -> None:
+        """Forget that a file was re-encoded (its original was restored)."""
+        with self._db.lock:
+            self._db.conn.execute(
+                "UPDATE media_file SET reencoded_at = NULL WHERE id = ?", (file_id,)
+            )
+            self._db.conn.commit()
+
     def set_content_type(
         self, file_id: int, content_type: str, *, is_anime: bool = False, source: str = "manual"
     ) -> None:

@@ -61,6 +61,8 @@ class SettingsUpdate(BaseModel):
     filename_tag: str | None = None
     rewrite_codec_tags: bool | None = None
     scan_workers: int | None = Field(default=None, ge=1, le=32)
+    # Days an original stays in the trash after a replacement (0 = no trash).
+    trash_days: float | None = Field(default=None, ge=0, le=365)
 
 
 # --- exclusion categorisation ------------------------------------------

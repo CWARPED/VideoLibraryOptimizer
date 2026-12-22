@@ -17,7 +17,9 @@ from vlo.main import create_app
 
 @pytest.fixture
 def client(tmp_path: Path):
-    settings = Settings(db_path=tmp_path / "api.db", work_dir=tmp_path / "work")
+    # Starlette's TestClient connects as host "testclient": treat it like the PC.
+    settings = Settings(db_path=tmp_path / "api.db", work_dir=tmp_path / "work",
+                        trusted_hosts=["testclient"])
     state = build_app_state(settings)
     app = create_app(state)
     with TestClient(app) as c:

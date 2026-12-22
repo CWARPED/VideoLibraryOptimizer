@@ -67,6 +67,17 @@ les réencoder en **léger mais qualitatif** (4K/HD *light*) en toute sécurité
 - **Nom de sortie** : tag optionnel ajouté au nom de fichier et réécriture
   optionnelle des tokens de codec (x264→x265…). Métadonnées de débit vidéo
   corrigées automatiquement à chaque encode.
+- **Remplacement sans risque** : la version réencodée est d'abord copiée à côté
+  de l'original puis **relue et comparée octet par octet** (empreinte BLAKE2) ;
+  l'app vérifie que **l'original n'a pas changé depuis l'encodage** (ex. remplacé
+  par Radarr/Sonarr) ; l'original part ensuite dans une **corbeille**
+  (`.vlo-corbeille` à la racine du dossier scanné, 14 jours par défaut) et peut
+  être **remis en place** d'un clic depuis la file. Un arrêt brutal pendant un
+  remplacement est réparé au démarrage suivant.
+- **Accès protégé** : depuis un autre appareil (téléphone…), un mot de passe est
+  demandé ; le PC lui-même n'en a pas besoin.
+- **Démarrage automatique** avec le PC et **relance automatique** si le serveur
+  plante ou ne répond plus (superviseur intégré, Windows et Linux).
 - **Logs** intégrés (avec stderr ffmpeg complet en cas d'échec).
 - **Vidage manuel du cache** films / séries depuis leurs pages respectives (les
   fichiers sur le disque ne sont jamais touchés ; un nouveau scan régénère le cache).
@@ -129,8 +140,30 @@ application. Par défaut le serveur n'écoute que sur la machine elle-même
 VLO_HOST=0.0.0.0 ./start.sh        # puis http://<ip-du-pc>:8077 sur le téléphone
 ```
 
-⚠️ L'application n'a pas d'authentification et peut remplacer des fichiers :
-ne l'ouvre que sur un réseau de confiance (jamais redirigée sur Internet).
+**Mot de passe** : le premier appareil qui se connecte (autre que le PC) choisit
+le mot de passe ; ensuite chaque appareil se connecte une fois (session de
+90 jours). Le PC lui-même n'en a jamais besoin. Changer le mot de passe :
+**Réglages → Accès depuis les autres appareils**, ou en ligne de commande
+(`python -m vlo.main --set-password`) ; mot de passe oublié :
+`python -m vlo.main --reset-password`. Ne pas exposer l'application sur
+Internet (pas de HTTPS intégré).
+
+### Démarrage automatique
+
+Lance VLO avec le PC et le relance s'il plante ou ne répond plus (superviseur
+`python -m vlo.main --supervise`, même code sous Windows et Linux). Les encodages
+interrompus sont remis en file, un remplacement interrompu est annulé proprement.
+
+```bash
+packaging/linux/install-service.sh            # Linux (service systemd utilisateur)
+#   réglages : ~/.config/vlo/vlo.env — journal : journalctl --user -u vlo -f
+#   désinstaller : packaging/linux/install-service.sh --remove
+```
+
+```powershell
+# Windows (tâche planifiée à l'ouverture de session, sans fenêtre) ; -Lan = accès téléphone
+powershell -ExecutionPolicy Bypass -File packaging\windows\install-autostart.ps1 -Lan
+```
 
 ## Distribution portable (zéro installation)
 
@@ -238,9 +271,11 @@ sous la `SelectorEventLoop` de Windows (mode `--reload`).
 - **HDR10** : métadonnées colorimétriques recopiées. **Dolby Vision** exclu par
   défaut (un réencode CPU casse souvent la métadonnée DV) — activable dans les
   réglages.
-- Le remplacement est **direct** après validation (pas de corbeille) ; la
-  confirmation manuelle sert de filet de sécurité. **Utilise l'outil à tes
-  risques** : il modifie/remplace des fichiers de ta bibliothèque.
+- Après validation, l'original est gardé en **corbeille** (`.vlo-corbeille`, à
+  la racine du dossier scanné, même partage → déplacement instantané) pendant le
+  délai choisi dans les réglages (0 = suppression immédiate). Pense à exclure
+  ce dossier de Jellyfin/Plex s'il apparaît dans la bibliothèque. **Utilise
+  l'outil à tes risques** : il modifie/remplace des fichiers de ta bibliothèque.
 
 ## Licence
 

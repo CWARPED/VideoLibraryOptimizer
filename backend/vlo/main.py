@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import sysstats
 from .api import (
+    routes_auth,
     routes_jobs,
     routes_library,
     routes_logs,
@@ -20,6 +21,7 @@ from .api import (
     routes_system,
     ws,
 )
+from .auth import AuthMiddleware
 from .config import get_settings
 from .deps import AppState, build_app_state
 
@@ -48,6 +50,10 @@ def create_app(state: AppState | None = None) -> FastAPI:
     app = FastAPI(title="VideoLibraryOptimizer", lifespan=lifespan)
     if state is not None:
         app.state.app = state
+    app.add_middleware(
+        AuthMiddleware, get_auth=lambda: getattr(getattr(app.state, "app", None), "auth", None)
+    )
+    app.include_router(routes_auth.router)
     app.include_router(routes_scan.router)
     app.include_router(routes_library.router)
     app.include_router(routes_jobs.router)
@@ -85,7 +91,16 @@ def run(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="vlo", description="VideoLibraryOptimizer")
     parser.add_argument("--open-browser", action="store_true",
                         help="ouvrir l'interface dans le navigateur au démarrage")
+    parser.add_argument("--supervise", action="store_true",
+                        help="relancer automatiquement le serveur s'il plante ou ne répond plus")
+    parser.add_argument("--set-password", action="store_true",
+                        help="définir le mot de passe d'accès depuis les autres appareils, puis quitter")
+    parser.add_argument("--reset-password", action="store_true",
+                        help="supprimer le mot de passe (oublié), puis quitter")
     args = parser.parse_args(argv)
+
+    if args.set_password or args.reset_password:
+        raise SystemExit(_password_cli(set_new=args.set_password))
 
     s = get_settings()
     url = f"http://{s.host}:{s.port}"
@@ -93,9 +108,41 @@ def run(argv: list[str] | None = None) -> None:
     if not (Path(ffmpeg).is_file() and Path(ffprobe).is_file()):
         print("[VLO] ATTENTION : ffmpeg/ffprobe introuvable (l'encodage échouera).")
     print(f"[VLO] Démarrage sur {url} — Ctrl+C pour arrêter.")
+    if s.host not in ("127.0.0.1", "localhost", "::1"):
+        print("[VLO] Accessible depuis le réseau : les autres appareils devront se connecter.")
     if args.open_browser:
         threading.Timer(2.0, webbrowser.open, args=(url,)).start()
+    if args.supervise:
+        from .supervisor import supervise
+
+        raise SystemExit(supervise(s.host, s.port))
     uvicorn.run("vlo.main:app", host=s.host, port=s.port, reload=False)
+
+
+
+def _password_cli(*, set_new: bool) -> int:
+    """``--set-password`` / ``--reset-password`` (works while the app is running)."""
+    import getpass
+
+    state = build_app_state()
+    try:
+        if not set_new:
+            state.auth.clear_password()
+            print("[VLO] Mot de passe supprimé : le prochain appareil connecté en choisira un.")
+            return 0
+        pw = getpass.getpass("Nouveau mot de passe : ")
+        if pw != getpass.getpass("Confirme : "):
+            print("[VLO] Les deux saisies diffèrent, rien n'a changé.")
+            return 1
+        try:
+            state.auth.set_password(pw)
+        except ValueError as exc:
+            print(f"[VLO] {exc}")
+            return 1
+        print("[VLO] Mot de passe enregistré ; les appareils connectés devront se reconnecter.")
+        return 0
+    finally:
+        state.db.close()
 
 
 if __name__ == "__main__":

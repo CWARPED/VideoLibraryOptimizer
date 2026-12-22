@@ -6,6 +6,10 @@ async function api(path, opts) {
     headers: { "Content-Type": "application/json" },
     ...opts,
   });
+  if (res.status === 401 && !path.startsWith("/api/auth/")) {
+    showLogin();
+    throw new Error("Connexion requise");
+  }
   if (!res.ok) {
     let detail = res.statusText;
     try { detail = (await res.json()).detail || detail; } catch (_) {}
@@ -78,6 +82,8 @@ const ICON_PATHS = {
   fold: '<path d="m7 15 5-5 5 5"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/>',
   broom: '<path d="M14 4 9 14M5 20l4-6 6 3-2 3z"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
 function icon(name, cls = "") {
   return `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`;
@@ -138,7 +144,11 @@ function connectWS() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.onopen = () => setConn(true);
-  ws.onclose = () => { setConn(false); setTimeout(connectWS, 2000); };
+  ws.onclose = (ev) => {
+    setConn(false);
+    if (ev.code === 4401) return showLogin();  // not logged in: no reconnect loop
+    setTimeout(connectWS, 2000);
+  };
   ws.onmessage = (ev) => handleWS(JSON.parse(ev.data));
 }
 function setConn(on) {
@@ -191,7 +201,7 @@ function handleWS(m) {
       patchJob(m.job_id, { state: m.state, error_message: m.error });
       // Fetch fresh job for validation / sizes.
       fetchJobs();
-      if (m.state === "DONE") loadStats();
+      if (m.state === "DONE" || m.state === "RESTORED") loadStats();
       break;
     case "stats":
       setStats(m.total_gain_bytes, m.total_encodes_done);
@@ -279,7 +289,7 @@ async function loadSysmon() {
   try { renderSysmon(await api("/api/system")); } catch (_) {}
 }
 function activeJobs() {
-  return state.jobs.filter(j => !["DONE", "REJECTED", "CANCELLED", "FAILED"].includes(j.state)).length;
+  return state.jobs.filter(j => !TERMINAL_STATES.includes(j.state)).length;
 }
 function refreshQueueBadge() {
   const active = activeJobs();
@@ -1665,7 +1675,7 @@ function renderMap() {
 }
 
 // ---------- QUEUE ----------
-const TERMINAL_STATES = ["DONE", "REJECTED", "CANCELLED", "FAILED"];
+const TERMINAL_STATES = ["DONE", "REJECTED", "CANCELLED", "FAILED", "RESTORED"];
 const STOPPABLE_STATES = ["QUEUED", "COPYING_IN", "READY", "ENCODING", "PAUSED"];
 const RUNNING_STATES = ["COPYING_IN", "ENCODING", "PAUSED", "VALIDATING", "COPYING_BACK", "REPLACING"];
 
@@ -1844,7 +1854,7 @@ async function confirmSeq(ids) {
 async function confirmAllJobs() {
   const ids = state.jobs.filter(j => j.state === "AWAITING_CONFIRMATION").map(j => j.id);
   if (!ids.length) return;
-  if (!confirm(`Remplacer ${plural(ids.length, "original", "originaux")} par la version réencodée ?`)) return;
+  if (!confirm(`Remplacer ${plural(ids.length, "original", "originaux")} par la version réencodée ?\n(Les originaux restent récupérables dans la corbeille.)`)) return;
   await confirmSeq(ids);
 }
 async function confirmGroup(key) {
@@ -1877,13 +1887,19 @@ function jobCard(j) {
     actions = `<button class="btn good sm" data-act="resume">${icon("play")}Reprendre</button>
       <button class="btn bad sm" data-act="forcestop">${icon("stop")}Arrêter</button>`;
   } else if (j.state === "AWAITING_CONFIRMATION") {
-    body = validationBlock(j);
+    body = (j.error_message ? `<div class="err-box" style="margin-bottom:8px">${esc(j.error_message)}</div>` : "")
+      + validationBlock(j);
     actions = `<button class="btn good sm" data-act="confirm">${icon("check")}Valider et remplacer</button>
       <button class="btn bad sm" data-act="reject">Rejeter</button>`;
   } else if (j.state === "FAILED") {
     body = `<div class="err-box">${esc(j.error_message || "échec")}</div>`;
   } else if (j.state === "DONE") {
     body = `<div class="vsum"><span class="gain">−${fmtBytes(j.gain_bytes)}</span><span class="muted">${fmtBytes(j.size_src_bytes)} → ${fmtBytes(j.size_out_bytes)}</span></div>`;
+    if (j.restorable) actions = `<button class="btn ghost sm" data-act="restore">${icon("undo")}Remettre l'original</button>`;
+  } else if (j.state === "RESTORED") {
+    body = `<div class="muted small">Original remis en place.</div>`;
+  } else if (j.state === "COPYING_BACK") {
+    body = `<div class="muted small">Copie vers le NAS puis vérification octet par octet…</div>`;
   } else if (!TERMINAL_STATES.includes(j.state) && ["QUEUED", "COPYING_IN", "READY"].includes(j.state)) {
     actions = `<button class="btn ghost sm" data-act="cancel">Annuler</button>`;
   }
@@ -1930,7 +1946,7 @@ function stateLabel(s) {
     QUEUED: "En attente", COPYING_IN: "Copie…", READY: "Prêt",
     ENCODING: "Encodage", PAUSED: "En pause", VALIDATING: "Vérification…",
     AWAITING_CONFIRMATION: "À valider",
-    COPYING_BACK: "Renvoi…", REPLACING: "Remplacement…", DONE: "Terminé",
+    COPYING_BACK: "Renvoi…", REPLACING: "Remplacement…", DONE: "Terminé", RESTORED: "Restauré",
     REJECTED: "Rejeté", CANCELLED: "Annulé", FAILED: "Échec",
   })[s] || s;
 }
@@ -1944,8 +1960,10 @@ async function jobAction(id, act) {
       return;
     }
     if (act === "reject" && !confirm("Rejeter ce réencodage ? L'original est conservé.")) return;
+    if (act === "restore" && !confirm("Remettre l'original à la place de la version réencodée ?")) return;
     await api(`/api/jobs/${id}/${act}`, { method: "POST" });
-    if (act === "confirm") toast("Fichier remplacé");
+    if (act === "confirm") toast("Fichier remplacé — original en corbeille");
+    if (act === "restore") toast("Original remis en place");
     if (act === "reject") toast("Réencodage rejeté, original conservé");
     if (act === "pause") toast("Encodage en pause");
     if (act === "resume") toast("Encodage repris");
@@ -2042,6 +2060,34 @@ async function renderSettings() {
       <label class="check-line"><input type="checkbox" id="set-rw" ${enc.rewrite_codec_tags ? "checked" : ""}> <span>Renommer le codec dans le nom <span class="muted">(x264 → x265)</span></span></label>
       <div class="section-hint" style="margin:6px 0 12px">L'audio et les sous-titres sont toujours copiés tels quels.</div>
       <button class="btn" id="set-enc-save">Enregistrer</button>
+    </div>
+
+    <div class="panel">
+      <h3>Corbeille</h3>
+      <div class="section-hint">Après un remplacement, l'original est déplacé dans <code>.vlo-corbeille</code>
+        à la racine du dossier scanné, puis supprimé après ce délai. On peut le remettre en place depuis la file.</div>
+      <div class="fields">
+        <label class="field"><span>Garder les originaux (jours)</span>${num("set-trash-days", data.trash_days ?? 14, 'min="0" max="365" step="1"')}</label>
+      </div>
+      <div class="muted small" id="trash-info" style="margin:2px 0 12px">…</div>
+      <div class="row">
+        <button class="btn" id="set-trash-save">Enregistrer</button>
+        <button class="btn bad ghost" id="trash-empty" hidden>${icon("trash")}Vider maintenant</button>
+      </div>
+      <div class="section-hint" style="margin-top:8px">0 = pas de corbeille : l'original est supprimé dès la validation.</div>
+    </div>
+
+    <div class="panel" id="sec-panel">
+      <h3>Accès depuis les autres appareils</h3>
+      <div id="sec-info" class="section-hint">…</div>
+      <div class="fields" id="sec-fields">
+        <label class="field" id="sec-cur-wrap"><span>Mot de passe actuel</span><input type="password" id="sec-cur" autocomplete="current-password"></label>
+        <label class="field"><span>Nouveau mot de passe</span><input type="password" id="sec-new" autocomplete="new-password" minlength="6"></label>
+      </div>
+      <div class="row">
+        <button class="btn" id="sec-save">${icon("lock")}Changer le mot de passe</button>
+        <button class="btn ghost" id="sec-logout" hidden>Se déconnecter</button>
+      </div>
     </div>
 
     <div class="panel">
@@ -2144,6 +2190,22 @@ async function renderSettings() {
     animation_bands: collectBands("anim"),
   }, "Tables enregistrées — relance un scan"));
 
+  document.getElementById("set-trash-save").addEventListener("click", async () => {
+    const d = parseFloat(document.getElementById("set-trash-days").value);
+    await save({ trash_days: Number.isFinite(d) && d >= 0 ? Math.min(d, 365) : 14 }, "Corbeille enregistrée");
+    loadTrashInfo();
+  });
+  document.getElementById("trash-empty").addEventListener("click", async () => {
+    if (!confirm("Supprimer définitivement tous les originaux de la corbeille ? Ils ne pourront plus être remis en place.")) return;
+    try {
+      const r = await api("/api/trash/empty", { method: "POST" });
+      toast(`${plural(r.deleted, "original supprimé", "originaux supprimés")} · ${fmtBytes(r.freed_bytes)} libérés`);
+      loadTrashInfo(); fetchJobs();
+    } catch (e) { toast(e.message, true); }
+  });
+  loadTrashInfo();
+  loadSecurity();
+
   loadFfmpegInfo();
   document.getElementById("ff-check").addEventListener("click", () => loadFfmpegInfo());
   document.getElementById("ff-update").addEventListener("click", async () => {
@@ -2155,6 +2217,94 @@ async function renderSettings() {
       await loadFfmpegInfo();
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = "Mettre à jour ffmpeg"; }
+  });
+}
+
+async function loadTrashInfo() {
+  const el = document.getElementById("trash-info");
+  if (!el) return;
+  try {
+    const t = await api("/api/trash");
+    el.textContent = t.count
+      ? `${plural(t.count, "original", "originaux")} en corbeille · ${fmtBytes(t.size_bytes)}`
+      : "Corbeille vide.";
+    document.getElementById("trash-empty").hidden = !t.count;
+  } catch (e) { el.textContent = e.message; }
+}
+
+async function loadSecurity() {
+  const info = document.getElementById("sec-info");
+  if (!info) return;
+  let st;
+  try { st = await api("/api/auth/status"); } catch (e) { info.textContent = e.message; return; }
+  info.textContent = st.trusted
+    ? (st.password_set
+      ? "Les autres appareils (téléphone…) se connectent avec un mot de passe. Ce PC n'en a pas besoin."
+      : "Aucun mot de passe : les autres appareils ne peuvent rien faire tant qu'il n'est pas choisi.")
+    : "Tu es connecté avec le mot de passe. Le changer déconnecte les autres appareils.";
+  document.getElementById("sec-cur-wrap").hidden = st.trusted || !st.password_set;
+  document.getElementById("sec-save").lastChild.textContent = st.password_set ? "Changer le mot de passe" : "Définir le mot de passe";
+  const out = document.getElementById("sec-logout");
+  out.hidden = st.trusted;
+  out.onclick = async () => { await api("/api/auth/logout", { method: "POST" }); location.reload(); };
+  document.getElementById("sec-save").onclick = async () => {
+    const cur = document.getElementById("sec-cur").value;
+    const nw = document.getElementById("sec-new").value;
+    if (nw.length < 6) return toast("6 caractères minimum", true);
+    try {
+      await api("/api/auth/password", { method: "POST", body: JSON.stringify({ current: cur || null, new: nw }) });
+      toast("Mot de passe enregistré");
+      document.getElementById("sec-cur").value = document.getElementById("sec-new").value = "";
+      loadSecurity();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
+// ---------- login ----------
+let loginShown = false;
+async function showLogin() {
+  if (loginShown) return;
+  loginShown = true;
+  let st = { password_set: true };
+  try { st = await (await fetch("/api/auth/status")).json(); } catch (_) {}
+  const setup = !st.password_set;
+  document.body.classList.add("locked");
+  const el = document.createElement("div");
+  el.className = "login";
+  el.innerHTML = `<form class="login-card" autocomplete="on">
+      <img src="icon.svg" alt="" class="login-logo">
+      <h2>VideoLibraryOptimizer</h2>
+      <p class="muted">${setup
+        ? "Première connexion depuis un autre appareil : choisis le mot de passe qui protégera l'application."
+        : "Mot de passe requis."}</p>
+      <input type="text" name="username" value="vlo" autocomplete="username" hidden>
+      <input type="password" id="login-pw" autocomplete="${setup ? "new-password" : "current-password"}"
+        placeholder="${setup ? "Nouveau mot de passe (6+ caractères)" : "Mot de passe"}" required minlength="${setup ? 6 : 1}">
+      ${setup ? `<input type="password" id="login-pw2" autocomplete="new-password" placeholder="Confirme" required>` : ""}
+      <div class="login-err" id="login-err"></div>
+      <button class="btn" type="submit">${setup ? "Enregistrer" : "Se connecter"}</button>
+    </form>`;
+  document.body.appendChild(el);
+  const pw = el.querySelector("#login-pw");
+  pw.focus();
+  el.querySelector("form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const err = el.querySelector("#login-err");
+    err.textContent = "";
+    if (setup && pw.value !== el.querySelector("#login-pw2").value) { err.textContent = "Les deux saisies diffèrent."; return; }
+    try {
+      const r = await fetch(setup ? "/api/auth/setup" : "/api/auth/login", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pw.value }),
+      });
+      if (!r.ok) {
+        let d = "Erreur"; try { d = (await r.json()).detail || d; } catch (_) {}
+        err.textContent = d.charAt(0).toUpperCase() + d.slice(1);
+        pw.select();
+        return;
+      }
+      location.reload();
+    } catch (e) { err.textContent = "Serveur injoignable"; }
   });
 }
 
@@ -2180,6 +2330,10 @@ async function loadFfmpegInfo() {
 
 // ---------- boot ----------
 (async function boot() {
+  try {
+    const st = await (await fetch("/api/auth/status")).json();
+    if (!st.authenticated) return showLogin();
+  } catch (_) {}
   try { state.profiles = (await api("/api/profiles")).profiles; } catch (_) {}
   // Defensive: order quality -> most compressed (lower CRF = higher quality).
   state.profiles.sort((a, b) => a.crf_x265 - b.crf_x265);

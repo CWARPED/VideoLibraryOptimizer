@@ -13,6 +13,9 @@ VIDEO_EXTENSIONS: frozenset[str] = frozenset(
     {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".ts", ".m2ts", ".mpg", ".mpeg", ".webm"}
 )
 
+# Folder (at the top of a scanned library) holding originals after a replacement.
+TRASH_DIRNAME = ".vlo-corbeille"
+
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -44,6 +47,8 @@ class Settings(BaseSettings):
     exclude_dolby_vision: bool = True
     disk_space_margin_bytes: int = 5 * 1024**3  # 5 GiB headroom in work_dir
     duration_tolerance_pct: float = 0.5  # |out-src| must be within this % of source duration
+    # Days an original stays in the trash after a replacement (0 = delete at once).
+    trash_days: float = 14
 
     # Encoding throughput / output naming.
     max_parallel_encodes: int = 2  # one 1080p encode under-uses a 16c/32t CPU
@@ -53,6 +58,11 @@ class Settings(BaseSettings):
     # Server.
     host: str = "127.0.0.1"
     port: int = 8077
+
+    # Access control. Requests from these client addresses skip the password
+    # (the PC itself); everyone else must log in once a password is set.
+    trusted_hosts: list[str] = ["127.0.0.1", "::1"]
+    session_days: int = 90  # how long a login stays valid on a device
 
     def resolve_binaries(self) -> tuple[str, str]:
         """Return (ffmpeg, ffprobe) absolute paths, resolving via PATH if needed."""

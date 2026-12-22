@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import ClassVar
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -121,6 +121,32 @@ CREATE TABLE IF NOT EXISTS setting (
     value TEXT
 );
 
+-- Originals moved aside by a replacement (undo + delayed deletion).
+-- status: pending (move in progress) -> done (in trash) -> restored | purged
+CREATE TABLE IF NOT EXISTS trash (
+    id             INTEGER PRIMARY KEY,
+    job_id         INTEGER,
+    media_file_id  INTEGER,
+    original_path  TEXT NOT NULL,
+    trash_path     TEXT NOT NULL,
+    final_path     TEXT NOT NULL,
+    size_bytes     INTEGER NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL,
+    created_at     REAL NOT NULL,
+    closed_at      REAL
+);
+CREATE INDEX IF NOT EXISTS idx_trash_job ON trash(job_id);
+CREATE INDEX IF NOT EXISTS idx_trash_status ON trash(status);
+
+-- Login sessions (only a hash of the cookie token is stored).
+CREATE TABLE IF NOT EXISTS auth_session (
+    token_hash  TEXT PRIMARY KEY,
+    created_at  REAL NOT NULL,
+    last_seen   REAL NOT NULL,
+    expires_at  REAL NOT NULL,
+    client      TEXT
+);
+
 CREATE TABLE IF NOT EXISTS scan_root (
     id               INTEGER PRIMARY KEY,
     path             TEXT UNIQUE NOT NULL,
@@ -197,6 +223,7 @@ class Database:
         ("media_file", "reencoded_at", "REAL"),
         ("reference_bpp", "content_type", "TEXT NOT NULL DEFAULT 'live_action'"),
         ("job", "eight_bit", "INTEGER NOT NULL DEFAULT 0"),
+        ("job", "src_mtime_ns", "INTEGER"),
     ]
 
     def _migrate(self) -> None:

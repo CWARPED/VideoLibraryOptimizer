@@ -44,6 +44,7 @@ class JobState(str, Enum):
     REJECTED = "REJECTED"
     CANCELLED = "CANCELLED"
     FAILED = "FAILED"
+    RESTORED = "RESTORED"  # replacement undone: the original was put back from the trash
 
     @property
     def is_terminal(self) -> bool:
@@ -52,6 +53,7 @@ class JobState(str, Enum):
             JobState.REJECTED,
             JobState.CANCELLED,
             JobState.FAILED,
+            JobState.RESTORED,
         }
 
     @property

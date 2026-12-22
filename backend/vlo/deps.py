@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from .auth import AuthService
 from .config import Settings, get_settings
 from .core.enums import MediaKind
 from .core.errors import ProbeError
@@ -27,6 +28,7 @@ from .storage.repo_jobs import JobsRepo
 from .storage.repo_meta import CachedGenre, MetadataRepo
 from .storage.repo_scan import ScanRepo
 from .storage.repo_settings import SettingsRepo
+from .storage.repo_trash import TrashRepo
 from .ws.broadcaster import Broadcaster
 
 ContentFn = Callable[[str, Classification], tuple[str, bool, str]]
@@ -79,6 +81,7 @@ class AppState:
     broadcaster: Broadcaster
     job_manager: JobManager
     scans: dict[str, ScanSession] = field(default_factory=dict)
+    auth: AuthService | None = None
 
     # --- scoring config (persisted settings override env defaults) ------
     def scoring_config(self) -> ScoringConfig:
@@ -251,7 +254,7 @@ class AppState:
         return hit
 
     # --- post-processing cache refresh ---------------------------------
-    async def refresh_media_file(self, file_id: int) -> None:
+    async def refresh_media_file(self, file_id: int, *, reencoded: bool = True) -> None:
         """Re-probe and re-score a file after it was re-encoded in place.
 
         Without this, the cache keeps the source's old bitrate/score and the
@@ -280,7 +283,8 @@ class AppState:
         mf.score = score
         mf.size_bytes = st.st_size
         mf.mtime = st.st_mtime
-        mf.reencoded_at = time.time()  # mark as processed -> no longer proposed
+        # Mark as processed -> no longer proposed (cleared when the original is restored).
+        mf.reencoded_at = time.time() if reencoded else None
         self.scan_repo.upsert(mf, time.time())
         self.broadcaster.publish({"type": "media_updated", "id": file_id})
         logging.getLogger("vlo.jobs").info(
@@ -308,6 +312,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         settings_repo=settings_repo,
         broadcaster=broadcaster,
         probe_path=probe_service.probe,
+        trash_repo=TrashRepo(db),
     )
     return AppState(
         settings=settings,
@@ -319,4 +324,8 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         probe_service=probe_service,
         broadcaster=broadcaster,
         job_manager=job_manager,
+        auth=AuthService(
+            db, settings_repo,
+            trusted_hosts=settings.trusted_hosts, session_days=settings.session_days,
+        ),
     )
