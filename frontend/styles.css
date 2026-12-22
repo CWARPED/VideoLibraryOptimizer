@@ -507,8 +507,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
   /* selection bar becomes a compact action sheet above the bottom nav */
   .selbar { padding: 10px 12px; gap: 10px; border-radius: 14px; margin-left: -4px; margin-right: -4px; }
   .selbar .enc-fields { display: none; width: 100%; gap: 10px; }
-  .selbar.open .enc-fields { display: grid; grid-template-columns: 1fr 1fr; }
+  .selbar.open .enc-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .selbar .field { min-width: 0; }
+  /* A select sizes itself to its longest option ("Extreme — compression max"):
+     force it to the column width so it can't push past the screen edge. */
+  .selbar select { width: 100%; min-width: 0; text-overflow: ellipsis; }
   .enc-toggle { display: inline-flex; background: none; border: 1px solid var(--line-2); color: var(--text); border-radius: 10px;
     padding: 6px 10px; font: inherit; font-size: 12.5px; gap: 6px; align-items: center; min-height: 44px; max-width: 46%; text-align: left; line-height: 1.25; cursor: pointer; }
   .enc-toggle svg { width: 16px; height: 16px; flex: 0 0 auto; color: var(--muted); }
