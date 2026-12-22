@@ -290,7 +290,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .qstat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; }
 .qstat .k { color: var(--muted); font-size: 12px; }
 .qstat .v { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.3; }
+.qstat .sub { color: var(--muted); font-size: 12px; }
 .qstat.warn .v { color: var(--warn); }
+.sel-est .est { margin-left: 8px; font-weight: 600; white-space: nowrap; }
+.sel-est .est.approx { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+.sel-est .sel-fin { color: var(--muted); white-space: nowrap; }
 .qstat.good .v { color: var(--good); }
 .qstat.accent .v { color: var(--accent); }
 .banner { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: var(--radius);
@@ -520,6 +524,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 
 /* ---------- phone ---------------------------------------------------------- */
 @media (max-width: 760px) {
+  .sel-est .sel-fin { display: none; }
   :root { --topbar-h: 54px; --bottomnav-h: 64px; }
   body { font-size: 15px; }
   .topbar { padding: 0 14px; padding-top: env(safe-area-inset-top, 0px); height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)); gap: 10px; }

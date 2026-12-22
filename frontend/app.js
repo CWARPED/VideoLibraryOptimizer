@@ -35,6 +35,21 @@ function fmtDur(s) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h > 0 ? `${h}h${String(m).padStart(2, "0")}` : `${m} min`;
 }
+// Wall-clock time in `inS` seconds: "21:10", "demain 05:30", "jeu. 14:00".
+function fmtAt(inS) {
+  const d = new Date(Date.now() + Math.max(0, inS) * 1000), now = new Date();
+  const hm = d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  const days = Math.round((new Date(d.toDateString()) - new Date(now.toDateString())) / 864e5);
+  if (days <= 0) return hm;
+  if (days === 1) return "demain " + hm;
+  return d.toLocaleDateString("fr-FR", { weekday: "short" }) + " " + hm;
+}
+// Queue estimates are relative to when /api/jobs answered.
+function sinceJobs(inS) { return inS - (Date.now() - (state.jobsAt || Date.now())) / 1000; }
+// "≈ 6h40" / "~ 6h40" (rough) / "< 1 min".
+function fmtEst(sec, approx) {
+  return sec < 60 ? "< 1 min" : `${approx ? "~" : "≈"} ${fmtDur(sec)}`;
+}
 function fmtRes(w, h) { return w && h ? `${w}×${h}` : "—"; }
 // Short resolution label for compact cards (2160p / 1080p / 720p...).
 function resLabel(w, h) {
@@ -174,12 +189,16 @@ function renderQueueSoon() {
 }
 function handleWS(m) {
   switch (m.type) {
-    case "snapshot":
-      state.jobs = m.jobs || [];
+    case "snapshot": {
+      // Keep the time estimates (only /api/jobs computes them), then refresh.
+      const est = new Map(state.jobs.map(j => [j.id, j.est]));
+      state.jobs = (m.jobs || []).map(j => ({ ...j, est: j.est || est.get(j.id) }));
+      fetchJobs();
       if (m.scans) { state.scans = {}; m.scans.forEach((s) => { state.scans[s.scan_id] = s; }); }
       refreshQueueBadge();
       if (state.view === "queue" || state.view === "scan") render();
       break;
+    }
     case "scan_progress": {
       const s = state.scans[m.scan_id] || (state.scans[m.scan_id] = { scan_id: m.scan_id });
       Object.assign(s, m, { running: true });
@@ -236,10 +255,14 @@ async function fetchJobs() {
     state.jobs = r.jobs;
     state.queuePaused = !!r.paused;
     state.queueStopped = !!r.stopped;
+    state.queueEst = r.estimate || null;
+    state.jobsAt = Date.now();
     refreshQueueBadge();
     if (state.view === "queue") render();
   } catch (_) {}
 }
+// Estimates move with time: refresh the queue now and then while it is shown.
+setInterval(() => { if (state.view === "queue" && !document.hidden) fetchJobs(); }, 30000);
 function setStats(totalGain, count) {
   const el = document.getElementById("gain-total");
   if (!el) return;
@@ -520,9 +543,41 @@ function bindSelectionBar() {
   });
   p.addEventListener("change", () => { state.profile = p.value; onEncodeParamsChanged(); });
 }
-function selSummary(n, gain, unit) {
+function selSummary(n, gain, unit, ids) {
   if (!n) return `<span class="muted">Coche des ${unit}s</span>`;
-  return `<strong>${plural(n, unit)}</strong><span class="g">−${fmtBytes(gain)}</span> estimés`;
+  const key = selEstKey(ids || []);
+  const est = selEst.key === key ? selEst.html : "";
+  return `<strong>${plural(n, unit)}</strong><span class="g">−${fmtBytes(gain)}</span> estimés<span class="sel-est" id="sel-est">${est}</span>`;
+}
+// Encode time of the selected lot, computed by the server file by file.
+const selEst = { key: "", html: "", seq: 0, timer: null };
+function selEstKey(ids) { return `${state.codec}|${state.profile}|${[...ids].sort((a, b) => a - b).join(",")}`; }
+function refreshSelEstimate(ids) {
+  clearTimeout(selEst.timer);
+  if (!ids.length) return;
+  const key = selEstKey(ids);
+  if (selEst.key === key) return;
+  selEst.timer = setTimeout(async () => {
+    const seq = ++selEst.seq;
+    try {
+      const r = await api("/api/jobs/estimate", {
+        method: "POST",
+        body: JSON.stringify({ codec: state.codec, profile_name: state.profile, eight_bit: state.eight_bit, file_ids: ids }),
+      });
+      if (seq !== selEst.seq) return;
+      let html = "";
+      if (r.count) {
+        const tip = r.approx
+          ? "Estimation grossière : pas encore assez d'encodages mesurés avec ce réglage."
+          : `Temps mesuré sur tes encodages précédents (${plural(r.parallel, "encodage", "encodages")} en parallèle).`;
+        const after = r.queue_ahead ? (r.held ? " · après la file" : ` · fin vers ${fmtAt(r.finish_in_s)}`) : "";
+        html = `<span class="est ${r.approx ? "approx" : ""}" title="${esc(tip)}">${fmtEst(r.lot_s, r.approx)}</span><span class="sel-fin">${after}</span>`;
+      }
+      selEst.key = key; selEst.html = html;
+      const el = document.getElementById("sel-est");
+      if (el) el.innerHTML = html;
+    } catch (_) {}
+  }, 300);
 }
 async function encodeIds(ids, label) {
   const r = await api("/api/jobs/batch", {
@@ -852,7 +907,8 @@ function updateMovieSum() {
   const sel = state.movies.filter(m => state.selMovies.has(m.id));
   const gain = sel.reduce((a, m) => a + (m.est_gain_bytes || 0), 0);
   const el = document.getElementById("sel-sum");
-  if (el) el.innerHTML = selSummary(sel.length, gain, "film");
+  if (el) el.innerHTML = selSummary(sel.length, gain, "film", sel.map(m => m.id));
+  refreshSelEstimate(sel.map(m => m.id));
   const btn = document.getElementById("m-encode");
   if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Encoder${sel.length ? ` (${sel.length})` : ""}`; }
 }
@@ -1038,7 +1094,8 @@ function updateSeriesSum() {
   const sel = s.seasons.flatMap(se => se.episodes).filter(e => state.selEpisodes.has(e.id));
   const gain = sel.reduce((a, e) => a + (e.est_gain_bytes || 0), 0);
   const el = document.getElementById("sel-sum");
-  if (el) el.innerHTML = selSummary(sel.length, gain, "épisode");
+  if (el) el.innerHTML = selSummary(sel.length, gain, "épisode", sel.map(e => e.id));
+  refreshSelEstimate(sel.map(e => e.id));
   const btn = document.getElementById("s-encode");
   if (btn) { btn.disabled = sel.length === 0; btn.textContent = `Encoder${sel.length ? ` (${sel.length})` : ""}`; }
 }
@@ -1744,6 +1801,10 @@ function groupCard(g) {
   const nDone = cnt(["DONE"]);
   const nFail = cnt(["FAILED", "REJECTED", "CANCELLED"]);
   const gain = jobsArr.filter(j => j.state === "DONE").reduce((s, j) => s + (j.gain_bytes || 0), 0);
+  const ends = jobsArr.map(j => j.est && j.est.end_in_s).filter(x => x != null);
+  const qe = state.queueEst;
+  const endChip = ends.length && qe && !qe.held
+    ? `<span class="chip" title="Fin estimée du dernier épisode de ce bloc">fin ≈ ${fmtAt(sinceJobs(Math.max(...ends)))}</span>` : "";
   const chips = [
     nRunning ? `<span class="chip hdr">${nRunning} en cours</span>` : "",
     nWaiting ? `<span class="chip">${nWaiting} en attente</span>` : "",
@@ -1752,6 +1813,7 @@ function groupCard(g) {
     nSendQ ? `<span class="chip good">${nSendQ} validé${nSendQ > 1 ? "s" : ""} · à renvoyer</span>` : "",
     nDone ? `<span class="chip good">${nDone} terminé${nDone > 1 ? "s" : ""}${gain ? ` · −${fmtBytes(gain)}` : ""}</span>` : "",
     nFail ? `<span class="chip bad">${nFail} échec${nFail > 1 ? "s" : ""}</span>` : "",
+    endChip,
   ].join("");
   const body = collapsed ? "" : `<div class="job-group-body">${jobsArr.map(jobCard).join("")}</div>`;
   return `<div class="job-group ${collapsed ? "collapsed" : ""} ${nRunning ? "live" : ""}">
@@ -1779,6 +1841,7 @@ function renderQueue() {
   const groupKeys = queueGroupKeys();
   const allSeriesCollapsed = groupKeys.every(k => !state.queueExpanded.has(k));
   const paused = state.queuePaused;
+  const qe = state.queueEst;
   const stopped = state.queueStopped && !paused;
   const nLive = count(["COPYING_IN", "ENCODING", "VALIDATING"]);
   const nLiveEnc = count(["COPYING_IN", "ENCODING", "PAUSED"]);
@@ -1799,7 +1862,7 @@ function renderQueue() {
     ${stopped ? `<div class="banner">${icon("stop")}File arrêtée : ${nLive ? `${plural(nLive, "traitement en cours se termine", "traitements en cours se terminent")}, ` : ""}aucun nouveau ne démarre.</div>` : ""}
     ${jobs.length ? `<div class="qsummary">
       <div class="qstat accent"><div class="k">En cours</div><div class="v">${nRunning}</div></div>
-      <div class="qstat"><div class="k">En attente</div><div class="v">${nQueued}</div></div>
+      <div class="qstat"><div class="k">Reste${nQueued ? ` · ${nQueued} en attente` : ""}</div><div class="v">${qe && qe.finish_in_s > 0 ? fmtEst(sinceJobs(qe.finish_in_s), qe.approx) : "—"}</div>${qe && qe.finish_in_s > 0 ? `<div class="sub">${qe.held ? "file arrêtée" : `fin vers ${fmtAt(sinceJobs(qe.finish_in_s))}`}</div>` : ""}</div>
       <div class="qstat warn"><div class="k">À valider</div><div class="v">${nAwaiting}</div></div>
       <div class="qstat good"><div class="k">Gagné</div><div class="v">${doneGain ? fmtBytes(doneGain) : "—"}</div></div>
     </div>` : ""}`;
@@ -1970,6 +2033,10 @@ function jobCard(j) {
   } else if (j.state === "COPYING_BACK") {
     body = `<div class="muted small">Copie vers le NAS puis vérification octet par octet…</div>`;
   } else if (!TERMINAL_STATES.includes(j.state) && ["QUEUED", "COPYING_IN", "READY"].includes(j.state)) {
+    if (j.est) {
+      const qe = state.queueEst;
+      body = `<div class="muted small">Encodage ${fmtEst(j.est.remaining_s)}${qe && !qe.held ? ` · fin vers ${fmtAt(sinceJobs(j.est.end_in_s))}` : ""}</div>`;
+    }
     actions = `<button class="btn ghost sm" data-act="cancel">Annuler</button>`;
   }
   const terminal = TERMINAL_STATES.includes(j.state);

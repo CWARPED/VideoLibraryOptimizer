@@ -138,6 +138,21 @@ CREATE TABLE IF NOT EXISTS trash (
 CREATE INDEX IF NOT EXISTS idx_trash_job ON trash(job_id);
 CREATE INDEX IF NOT EXISTS idx_trash_status ON trash(status);
 
+-- Measured encode speeds, for time estimates (kept when jobs are cleared).
+CREATE TABLE IF NOT EXISTS encode_stat (
+    id            INTEGER PRIMARY KEY,
+    created_at    REAL NOT NULL,
+    codec         TEXT NOT NULL,
+    profile       TEXT NOT NULL,
+    preset        TEXT NOT NULL,
+    content_type  TEXT NOT NULL,
+    height        INTEGER NOT NULL,
+    units         REAL NOT NULL,
+    active_s      REAL NOT NULL,
+    concurrency   REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_encode_stat_codec ON encode_stat(codec, id);
+
 -- Login sessions (only a hash of the cookie token is stored).
 CREATE TABLE IF NOT EXISTS auth_session (
     token_hash  TEXT PRIMARY KEY,

@@ -438,3 +438,18 @@ def test_confirm_queues_for_send_back_and_can_be_withdrawn(client):
     assert c.post(f"/api/jobs/{jid}/unconfirm").status_code == 200
     assert state.jobs_repo.get(jid).state is JobState.AWAITING_CONFIRMATION
     assert c.post(f"/api/jobs/{jid}/unconfirm").status_code == 409
+
+
+def test_estimate_endpoint_and_queue_estimate(client):
+    c, state = client
+    fid = _add_movie(state)
+    r = c.post("/api/jobs/estimate", json={"codec": "X265", "profile_name": "Light", "file_ids": [fid]})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["count"] == 1 and d["lot_s"] > 0 and d["approx"] is True
+    assert d["files"][0]["id"] == fid
+    excluded = _add_movie(state, path="/lib/Other.mkv", excluded="already efficient")
+    r = c.post("/api/jobs/estimate", json={"codec": "X265", "profile_name": "Light", "file_ids": [excluded]})
+    assert r.json()["count"] == 0
+    q = c.get("/api/jobs").json()
+    assert q["estimate"]["finish_in_s"] == 0 and "parallel" in q["estimate"]

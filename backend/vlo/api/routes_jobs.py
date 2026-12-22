@@ -11,11 +11,9 @@ from .schemas import BatchRequest, job_to_dict
 router = APIRouter(prefix="/api", tags=["jobs"])
 
 
-@router.post("/jobs/batch")
-async def create_batch(req: BatchRequest, request: Request):
-    state = get_state(request)
-    repo = state.scan_repo
-
+def _eligible(req: BatchRequest, request: Request):
+    """Files of a selection that would actually be enqueued."""
+    repo = get_state(request).scan_repo
     media = []
     if req.file_ids:
         for fid in req.file_ids:
@@ -27,12 +25,17 @@ async def create_batch(req: BatchRequest, request: Request):
             media = repo.list_season_episodes(req.series_slug, req.season)
         else:
             media = repo.list_episodes(req.series_slug)
-
-    # Only enqueue actual candidates: not excluded and not already re-encoded.
-    media = [
+    # Only actual candidates: not excluded and not already re-encoded.
+    return [
         m for m in media
         if (m.score is None or m.score.excluded_reason is None) and m.reencoded_at is None
     ]
+
+
+@router.post("/jobs/batch")
+async def create_batch(req: BatchRequest, request: Request):
+    state = get_state(request)
+    media = _eligible(req, request)
     if not media:
         raise HTTPException(status_code=400, detail="no eligible files in selection")
 
@@ -43,6 +46,17 @@ async def create_batch(req: BatchRequest, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"batch_id": batch_id, "count": len(media)}
+
+
+@router.post("/jobs/estimate")
+async def estimate_batch(req: BatchRequest, request: Request):
+    """How long this selection would take to encode, and when it would end."""
+    media = _eligible(req, request)
+    try:
+        return get_state(request).job_manager.estimate_selection(
+            media, req.codec, req.profile_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/jobs")
@@ -61,8 +75,12 @@ async def list_jobs(
     jobs = repo.list(state=js, batch_id=batch_id)
     mgr = get_state(request).job_manager
     restorable = mgr.restorable_job_ids()
+    estimate = mgr.queue_estimate()
     return {
-        "jobs": [{**job_to_dict(j), "restorable": j.id in restorable} for j in jobs],
+        "jobs": [{**job_to_dict(j), "restorable": j.id in restorable,
+                  **({"est": estimate["jobs"][j.id]} if j.id in estimate["jobs"] else {})}
+                 for j in jobs],
+        "estimate": {k: v for k, v in estimate.items() if k != "jobs"},
         "paused": mgr.is_paused(),
         "stopped": mgr.is_stopped(),
     }

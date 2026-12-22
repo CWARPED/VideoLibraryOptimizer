@@ -36,8 +36,10 @@ from ..storage import repo_trash
 from ..storage.repo_jobs import JobsRepo
 from ..storage.repo_scan import ScanRepo
 from ..storage.repo_settings import SettingsRepo
+from ..storage.repo_stats import EncodeStatsRepo
 from ..storage.repo_trash import TrashRepo
 from ..ws.broadcaster import Broadcaster
+from . import estimate as est
 from . import pipeline
 from .diskspace import ensure_space
 
@@ -67,6 +69,13 @@ class JobManager:
         self._settings = settings
         self._jobs = jobs_repo
         self._trash = trash_repo or TrashRepo(jobs_repo._db)
+        self._stats = EncodeStatsRepo(jobs_repo._db)
+        # Encode clocks (pauses excluded) and concurrency, for speed/ETA/estimates.
+        self._mono = time.monotonic
+        self._act_total: dict[int, float] = {}
+        self._act_from: dict[int, float | None] = {}
+        self._conc: dict[int, list[float]] = {}
+        self._model_s: dict[int, float] = {}
         self._scan = scan_repo
         self._cfg_repo = settings_repo
         self._bus = broadcaster
@@ -79,7 +88,6 @@ class JobManager:
         self._audio_end_check = audio_end_check or (
             lambda _bin, p: pipeline.audio_end_seconds(self._ffmpeg, p)
         )
-        import time
         self._now = now_fn or time.time
 
         self._wake = asyncio.Event()
@@ -610,6 +618,7 @@ class JobManager:
         pid = self._pids.get(job_id)
         if pid is None or not suspend_process(pid):
             raise ValueError("impossible de mettre l'encodage en pause")
+        self._clock_pause(job_id)
         self._set_state(job_id, JobState.PAUSED)
 
     def resume(self, job_id: int) -> None:
@@ -620,6 +629,7 @@ class JobManager:
         pid = self._pids.get(job_id)
         if pid is None or not resume_process(pid):
             raise ValueError("impossible de reprendre l'encodage")
+        self._clock_resume(job_id)
         self._set_state(job_id, JobState.ENCODING)
 
     # --- global controls (act on every matching job at once) ------------
@@ -805,6 +815,7 @@ class JobManager:
             self._validating.pop(job_id, None)
             self._cancel_events.pop(job_id, None)
             self._pids.pop(job_id, None)
+            self._clock_drop(job_id)
             self._last_progress.pop(job_id, None)
             self._last_progress_t.pop(job_id, None)
             self._wake.set()
@@ -920,6 +931,10 @@ class JobManager:
             **self._codec_param_kwarg(job.codec, params),
         )
         self._set_state(job.id, JobState.ENCODING, out_path_local=str(out_local))
+        self._model_s[job.id] = self._job_seconds(job, est.work_units(
+            src_probe.width, src_probe.height, src_probe.fps, src_probe.duration_s),
+            src_probe.height, self._content_type(job))
+        self._clock_start(job.id)
         logger.info("job %s: encoding -> %s", job.id, " ".join(args))
         try:
             result = await self._runner.run(
@@ -938,6 +953,7 @@ class JobManager:
             return
         if not enc_target.exists():
             raise EncodeError("encode produced no output file")
+        self._record_speed(job, src_probe)
 
         # Phase 2: add the subtitles (and attachments) from the source via a fast
         # stream-copy remux, correctly interleaved for seeking.
@@ -1081,7 +1097,174 @@ class JobManager:
                 return mf.score.est_out_bytes
         return job.size_src_bytes or 0
 
+    # --- encode clocks & time estimates ---------------------------------------
+    def _clock_start(self, job_id: int) -> None:
+        self._act_total[job_id] = 0.0
+        self._act_from[job_id] = self._mono()
+        self._conc[job_id] = [0.0, 0.0]
+
+    def _clock_pause(self, job_id: int) -> None:
+        start = self._act_from.get(job_id)
+        if start is not None:
+            self._act_total[job_id] = self._act_total.get(job_id, 0.0) + self._mono() - start
+            self._act_from[job_id] = None
+
+    def _clock_resume(self, job_id: int) -> None:
+        if job_id in self._act_total and self._act_from.get(job_id) is None:
+            self._act_from[job_id] = self._mono()
+
+    def _active_s(self, job_id: int) -> float:
+        start = self._act_from.get(job_id)
+        return self._act_total.get(job_id, 0.0) + (self._mono() - start if start is not None else 0.0)
+
+    def _clock_drop(self, job_id: int) -> None:
+        for d in (self._act_total, self._act_from, self._conc, self._model_s):
+            d.pop(job_id, None)
+
+    def _sample_concurrency(self, job_id: int) -> None:
+        acc = self._conc.get(job_id)
+        if acc is not None:
+            acc[0] += sum(1 for f in self._act_from.values() if f is not None)
+            acc[1] += 1
+
+    def _content_type(self, job: Job) -> str:
+        if job.media_file_id is not None:
+            mf = self._scan.get_by_id(job.media_file_id)
+            if mf is not None and mf.classification is not None:
+                return mf.classification.content_type
+        return "live_action"
+
+    def _record_speed(self, job: Job, src: ProbeResult) -> None:
+        """Store this encode's measured speed (pauses excluded)."""
+        assert job.id is not None
+        active = self._active_s(job.id)
+        units = est.work_units(src.width, src.height, src.fps, src.duration_s)
+        acc = self._conc.get(job.id) or [0.0, 0.0]
+        conc = max(1.0, acc[0] / acc[1]) if acc[1] else 1.0
+        if active < 5 or units <= 0:
+            return
+        self._stats.add(est.Sample(
+            codec=job.codec.value, profile=job.profile_name, preset=str(job.preset),
+            content_type=self._content_type(job), height=src.height or 0,
+            units=units, active_s=active, concurrency=conc,
+        ), self._now())
+        logger.info("job %s: encoded in %.0f s of active time (x%.1f in parallel)",
+                    job.id, active, conc)
+
+    def _job_seconds(self, job: Job, units: float, height: int | None, content_type: str,
+                     samples: list[est.Sample] | None = None) -> float:
+        rate = est.pick_rate(
+            self._stats.all() if samples is None else samples,
+            codec=job.codec.value, profile=job.profile_name, preset=str(job.preset),
+            content_type=content_type, height=height,
+            parallel=max(1, min(self._max_parallel(), len(self._pending_jobs()))),
+        )
+        return est.file_seconds(units, rate)
+
+    def _file_estimate(self, mf: MediaFile | None, codec: str, profile: str, preset: str,
+                       samples: list[est.Sample], parallel: int) -> tuple[float, bool]:
+        if mf is None or mf.probe is None:
+            return 0.0, True
+        p = mf.probe
+        ct = mf.classification.content_type if mf.classification else "live_action"
+        rate = est.pick_rate(samples, codec=codec, profile=profile, preset=preset,
+                             content_type=ct, height=p.height, parallel=parallel)
+        units = est.work_units(p.width, p.height, p.fps, p.duration_s)
+        return est.file_seconds(units, rate), rate.approx
+
+    _PENDING = (JobState.ENCODING, JobState.PAUSED, JobState.COPYING_IN,
+                JobState.READY, JobState.QUEUED)
+
+    def _pending_jobs(self) -> list[Job]:
+        return [j for j in sorted(self._jobs.list(), key=lambda j: j.id or 0)
+                if j.state in self._PENDING]
+
+    def _queue_plan(self, samples: list[est.Sample], extra: int = 0):
+        """(running [(id, s)], waiting [(id, s)], approx) for the current queue.
+
+        Files are timed at the parallelism they will really get: with 2 slots
+        but a single file left, that file runs alone (faster).
+        """
+        pending = self._pending_jobs()
+        par = max(1, min(self._max_parallel(), len(pending) + extra))
+        running: list[tuple[int, float]] = []
+        staged: list[tuple[int, float]] = []
+        queued: list[tuple[int, float]] = []
+        approx = False
+        for job in pending:
+            mf = self._scan.get_by_id(job.media_file_id) if job.media_file_id else None
+            full, ap = self._file_estimate(mf, job.codec.value, job.profile_name,
+                                           str(job.preset), samples, par)
+            approx = approx or ap
+            if job.state in (JobState.ENCODING, JobState.PAUSED):
+                model = self._model_s.get(job.id) or full  # type: ignore[arg-type]
+                left = est.remaining_live(model, job.progress or 0.0, self._active_s(job.id))  # type: ignore[arg-type]
+                running.append((job.id, left))  # type: ignore[arg-type]
+            elif job.state in (JobState.COPYING_IN, JobState.READY):
+                staged.append((job.id, full))  # type: ignore[arg-type]
+            else:
+                queued.append((job.id, full))  # type: ignore[arg-type]
+        return running, staged + queued, approx
+
+    def queue_estimate(self) -> dict:
+        """Time left for the whole queue and when each job should be done."""
+        samples = self._stats.all()
+        running, waiting, approx = self._queue_plan(samples)
+        run_end, wait_end = est.schedule([s for _, s in running], [s for _, s in waiting],
+                                         max(1, min(self._max_parallel(),
+                                                    len(running) + len(waiting))))
+        jobs = {jid: {"remaining_s": round(s), "end_in_s": round(e)}
+                for (jid, s), e in zip([*running, *waiting], [*run_end, *wait_end], strict=True)}
+        return {
+            "finish_in_s": round(max([*run_end, *wait_end], default=0.0)),
+            "approx": approx,
+            "parallel": self._max_parallel(),
+            "held": self._paused or self.is_stopped(),
+            "jobs": jobs,
+        }
+
+    def estimate_selection(self, media: Sequence[MediaFile], codec: Codec,
+                           profile_name: str) -> dict:
+        """How long a new batch would take, file by file, and when it would end
+        if added behind the current queue."""
+        profile = self._cfg_repo.get_profile(profile_name)
+        if profile is None:
+            raise ValueError(f"unknown profile: {profile_name}")
+        _, preset = resolve_encode_params(profile, codec)
+        samples = self._stats.all()
+        par = self._max_parallel()
+
+        def timed(parallel: int) -> tuple[list[float], bool]:
+            out, approx = [], False
+            for mf in media:
+                s, ap = self._file_estimate(mf, codec.value, profile_name, str(preset),
+                                            samples, parallel)
+                out.append(s)
+                approx = approx or ap
+            return out, approx
+
+        alone_par = max(1, min(par, len(media)))
+        lot, approx = timed(alone_par)
+        files = [{"id": mf.id, "s": round(s)} for mf, s in zip(media, lot, strict=True)]
+        _, alone = est.schedule([], lot, alone_par)
+        running, waiting, ap_q = self._queue_plan(samples, extra=len(media))
+        q_par = max(1, min(par, len(running) + len(waiting) + len(media)))
+        lot_q, _ = timed(q_par)
+        _, after = est.schedule([s for _, s in running], [s for _, s in waiting] + lot_q, q_par)
+        return {
+            "count": len(files),
+            "lot_s": round(max(alone, default=0.0)),
+            "work_s": round(sum(lot)),
+            "finish_in_s": round(max(after[len(waiting):], default=0.0)),
+            "queue_ahead": len(running) + len(waiting),
+            "approx": approx or ap_q,
+            "parallel": par,
+            "held": self._paused or self.is_stopped(),
+            "files": files,
+        }
+
     def _on_progress(self, job_id: int, p: EncodeProgress) -> None:
+        self._sample_concurrency(job_id)
         # Emit on a >=0.5% change, or at least every 2s, so the bar/ETA stay live
         # on slow encodes (a long video crosses 0.5% only every few minutes).
         last = self._last_progress.get(job_id, -1.0)
@@ -1091,15 +1274,21 @@ class JobManager:
             return
         self._last_progress[job_id] = p.progress
         self._last_progress_t[job_id] = now
-        speed = f"{p.speed:.2f}x" if p.speed else None
-        self._jobs.update(job_id, progress=p.progress, speed=speed, eta_s=p.eta_s)
+        # Speed and time left from our own clock, which stops during pauses
+        # (ffmpeg's figures use wall time and are skewed after a pause).
+        active = self._active_s(job_id)
+        speed_x = p.out_time_s / active if active > 1 else p.speed
+        speed = f"{speed_x:.2f}x" if speed_x else None
+        model = self._model_s.get(job_id)
+        eta = est.remaining_live(model, p.progress, active) if model else p.eta_s
+        self._jobs.update(job_id, progress=p.progress, speed=speed, eta_s=eta)
         self._bus.publish({
             "type": "job_progress",
             "job_id": job_id,
             "state": JobState.ENCODING.value,
             "progress": round(p.progress, 4),
             "speed": speed,
-            "eta_s": p.eta_s,
+            "eta_s": eta,
         })
 
     def _require(self, job_id: int, expected: JobState) -> Job:
