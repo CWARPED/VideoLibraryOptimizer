@@ -554,6 +554,11 @@ function openMenu(anchor, items) {
   menu.innerHTML = items.map((it, i) => it === "-" ? "<hr>" :
     `<button type="button" data-i="${i}" class="${it.danger ? "danger" : ""}" ${it.disabled ? "disabled" : ""}>${icon(it.icon)}${esc(it.label)}</button>`).join("");
   anchor.closest(".menu-wrap").appendChild(menu);
+  // Not enough room below (last rows of a page): open upwards. Phones show a fixed sheet.
+  if (!isPhone()) {
+    const r = menu.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
+    if (r.bottom > window.innerHeight - 8 && ar.top - r.height - 12 > 0) menu.classList.add("up");
+  }
   menu.querySelectorAll("button[data-i]").forEach(b => b.addEventListener("click", (e) => {
     e.stopPropagation(); closeMenus(); items[+b.dataset.i].run();
   }));
@@ -2171,10 +2176,20 @@ function renderQueue() {
         order.push({ job: j });
       }
     }
-    // What is being encoded right now comes first, then the rest in list order.
-    const isLive = item => (item.job ? [item.job] : item.group.jobs.map(e => e.job))
-      .some(j => RUNNING_STATES.includes(j.state));
-    order.sort((a, b) => isLive(b) - isLive(a));
+    // Read from the top: what runs now, what waits for the user, then what is
+    // waiting in the order it will be encoded (next one first), then the rest
+    // (stopped, cancelled, failed, done), most recent first.
+    const rankOf = j => RUNNING_STATES.includes(j.state) ? 0
+      : ["AWAITING_CONFIRMATION", "CONFIRMED"].includes(j.state) ? 1
+      : ["QUEUED", "READY"].includes(j.state) ? 2 : 3;
+    const keyOf = item => {
+      const js = item.job ? [item.job] : item.group.jobs.map(e => e.job);
+      const rank = Math.min(...js.map(rankOf));
+      const ids = js.filter(j => rankOf(j) === rank).map(j => j.id);
+      return [rank, rank === 3 ? -Math.max(...ids) : Math.min(...ids)];
+    };
+    const keys = new Map(order.map(item => [item, keyOf(item)]));
+    order.sort((a, b) => keys.get(a)[0] - keys.get(b)[0] || keys.get(a)[1] - keys.get(b)[1]);
     app.innerHTML = header + order.map(item => {
       if (item.job) return jobCard(item.job);
       return item.group.jobs.length === 1 ? jobCard(item.group.jobs[0].job) : groupCard(item.group);

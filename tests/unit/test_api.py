@@ -746,3 +746,13 @@ def test_integration_settings_and_test_endpoint(client):
         "target": "radarr", "values": {"radarr_url": "nas:7878", "radarr_api_key": "k"}})
     assert r.json()["ok"] is False and r.json()["error"] == "invalid_url"
     assert c.post("/api/integrations/test", json={"target": "kodi"}).status_code == 422
+
+
+def test_frontend_files_are_always_revalidated(client):
+    c, _ = client
+    for path in ("/", "/app.js", "/styles.css", "/i18n-en.js"):
+        r = c.get(path)
+        assert r.status_code == 200, path
+        assert r.headers["cache-control"] == "no-cache", path
+    etag = c.get("/app.js").headers["etag"]
+    assert c.get("/app.js", headers={"If-None-Match": etag}).status_code == 304

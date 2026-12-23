@@ -39,6 +39,20 @@ def frontend_dir(project_root: Path = _HERE.parents[2], package_dir: Path = _HER
 _FRONTEND_DIR = frontend_dir()
 
 
+class FrontendFiles(StaticFiles):
+    """The web UI, revalidated on every load (``Cache-Control: no-cache``).
+
+    Without it browsers keep ``app.js`` / ``styles.css`` for a while on their
+    own: after an update the page would mix old scripts with the new server.
+    An unchanged file still costs only a ``304``.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     state: AppState | None = getattr(app.state, "app", None)
@@ -79,7 +93,7 @@ def create_app(state: AppState | None = None) -> FastAPI:
         return {"status": "ok"}
 
     if _FRONTEND_DIR.is_dir():
-        app.mount("/", StaticFiles(directory=str(_FRONTEND_DIR), html=True), name="frontend")
+        app.mount("/", FrontendFiles(directory=str(_FRONTEND_DIR), html=True), name="frontend")
 
     return app
 

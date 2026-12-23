@@ -330,7 +330,11 @@ tr.dim td, .mcard.dim { opacity: .55; }
 .job.await { border-color: rgba(245, 184, 61, .35); }
 .job.fail { border-color: rgba(242, 107, 127, .35); }
 
-.job-group { border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 8px; background: var(--panel); overflow: hidden; }
+.job-group { border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 8px; background: var(--panel); }
+/* No overflow:hidden here (it would clip the season menu): round the parts instead. */
+.job-group > .job-group-head { border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; }
+.job-group.collapsed > .job-group-head { border-radius: calc(var(--radius) - 1px); }
+.job-group > .job-group-body { border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); }
 .job-group-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; user-select: none; flex-wrap: wrap; min-height: 52px; }
 .job-group-head:hover { background: var(--panel-2); }
 .job-group .chev { color: var(--muted); width: 14px; text-align: center; flex: 0 0 14px; transition: transform .15s; }
@@ -354,7 +358,8 @@ tr.dim td, .mcard.dim { opacity: .55; }
 .state.AWAITING_CONFIRMATION, .state.STOPPED { background: var(--warn-soft); color: var(--warn); }
 .state.DONE, .state.CONFIRMED { background: var(--good-soft); color: var(--good); }
 .state.PAUSED { background: var(--warn-soft); color: var(--warn); }
-.state.FAILED, .state.CANCELLED, .state.REJECTED { background: var(--bad-soft); color: var(--bad); }
+.state.FAILED, .state.REJECTED { background: var(--bad-soft); color: var(--bad); }
+.state.CANCELLED { background: var(--panel-3); color: var(--muted); }
 .state.COPYING_IN, .state.COPYING_BACK, .state.REPLACING, .state.VALIDATING { background: var(--accent-soft); color: var(--accent); }
 .state.READY { background: var(--good-soft); color: var(--good); }
 
@@ -852,4 +857,25 @@ input[type=time] { color-scheme: dark; }
   .job-group-head:has(.job-group-more) .job-group-chips { width: auto; flex: 0 0 calc(100% - 24px - 54px); }
   .job-group-more { margin-left: auto; }
   .job-group-more .menu { right: 10px; left: 10px; }
+}
+
+/* a menu too close to the bottom of the window opens upwards (see openMenu) */
+.menu.up { top: auto; bottom: calc(100% + 6px); }
+/* desktop queue: a job's buttons sit at the right of its card instead of on a row of their own */
+@media (min-width: 900px) {
+  .job { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: center; }
+  .job > .head { grid-column: 1; }
+  .job > .j-body { grid-column: 1; }
+  .job > .j-actions { grid-column: 2; grid-row: 1 / span 2; margin-top: 0; flex-wrap: nowrap; justify-content: flex-end; }
+  .job:not(:has(> .j-actions)) > * { grid-column: 1 / -1; }
+}
+
+.logs .empty { font: 14px/1.5 Inter, "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+/* settings on desktop: one row per service (name | fields | test) instead of a tall stack */
+@media (min-width: 900px) {
+  .ig-block { display: grid; grid-template-columns: 130px minmax(0, 560px) minmax(0, 1fr); column-gap: 16px; align-items: end; padding: 12px 0; }
+  .ig-block .ig-name { margin: 0; align-self: center; padding-top: 18px; }
+  .ig-block .fields { grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
+  .ig-block label.field { margin-bottom: 0; }
+  .ig-block .ig-test { margin: 0 0 4px; flex-wrap: nowrap; }
 }
