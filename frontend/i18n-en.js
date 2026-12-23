@@ -141,7 +141,7 @@ i18nRegister("en", {
   "Temps d'encodage estimé (grossier : pas encore de mesure)": "Estimated encode time (rough: not measured yet)",
   "Temps d'encodage estimé": "Estimated encode time",
   // Movies
-  "Aucun film à traiter": "No movies to do",
+  "Aucun film à traiter": "No movie to re-encode",
   "Lance un scan pour repérer les fichiers trop lourds.": "Run a scan to find oversized files.",
   "Scanner": "Scan",
   "Sélectionner": "Select",
@@ -178,7 +178,7 @@ i18nRegister("en", {
   "Rien à traiter": "Nothing to do",
   "Ouvrir": "Open",
   "Épisodes": "Episodes",
-  "Sélectionner toutes les séries à traiter": "Select all series to do",
+  "Sélectionner toutes les séries à traiter": "Select every series with episodes to do",
   "Tout désélectionner": "Deselect all",
   "Vider le cache séries": "Clear the series cache",
   // Series detail
