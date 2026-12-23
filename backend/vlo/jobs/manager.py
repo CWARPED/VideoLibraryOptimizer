@@ -77,7 +77,7 @@ class JobManager:
         self._conc: dict[int, list[float]] = {}
         self._model_s: dict[int, float] = {}
         self._rate_cache_owner: object = None
-        self._rate_cache: dict[tuple, est.Rate] = {}
+        self._rate_cache: dict[tuple, est.RateModel] = {}
         self._scan = scan_repo
         self._cfg_repo = settings_repo
         self._bus = broadcaster
@@ -1114,7 +1114,7 @@ class JobManager:
         self._set_state(job.id, JobState.ENCODING, out_path_local=str(out_local))
         self._model_s[job.id] = self._job_seconds(job, est.work_units(
             src_probe.width, src_probe.height, src_probe.fps, src_probe.duration_s),
-            src_probe.height, self._content_type(job))
+            src_probe.height, self._content_type(job), bpp=_probe_bpp(src_probe))
         self._clock_start(job.id)
         logger.info("job %s: encoding -> %s", job.id, " ".join(args))
         try:
@@ -1331,18 +1331,19 @@ class JobManager:
         self._stats.add(est.Sample(
             codec=job.codec.value, profile=job.profile_name, preset=str(job.preset),
             content_type=self._content_type(job), height=src.height or 0,
-            units=units, active_s=active, concurrency=conc,
+            units=units, active_s=active, concurrency=conc, bpp=_probe_bpp(src),
         ), self._now())
         logger.info("job %s: encoded in %.0f s of active time (x%.1f in parallel)",
                     job.id, active, conc)
 
     def _job_seconds(self, job: Job, units: float, height: int | None, content_type: str,
-                     samples: list[est.Sample] | None = None) -> float:
+                     samples: list[est.Sample] | None = None, bpp: float | None = None) -> float:
         rate = est.pick_rate(
             self._stats.all() if samples is None else samples,
             codec=job.codec.value, profile=job.profile_name, preset=str(job.preset),
             content_type=content_type, height=height,
             parallel=max(1, min(self._max_parallel(), len(self._pending_jobs()))),
+            bpp=bpp,
         )
         return est.file_seconds(units, rate)
 
@@ -1352,16 +1353,18 @@ class JobManager:
             return 0.0, True
         p = mf.probe
         ct = mf.classification.content_type if mf.classification else "live_action"
-        # Same kind of encode -> same rate: cache it per sample list (a series
-        # list estimates thousands of episodes in one request).
+        # Same kind of encode -> same measurements: cache them per sample list
+        # (a series list estimates thousands of episodes in one request); only
+        # the scaling to this file's bitrate is done per file.
         if self._rate_cache_owner is not samples:
             self._rate_cache_owner, self._rate_cache = samples, {}
         key = (codec, profile, preset, ct, est.height_bucket(p.height), parallel)
-        rate = self._rate_cache.get(key)
-        if rate is None:
-            rate = est.pick_rate(samples, codec=codec, profile=profile, preset=preset,
-                                 content_type=ct, height=p.height, parallel=parallel)
-            self._rate_cache[key] = rate
+        model = self._rate_cache.get(key)
+        if model is None:
+            model = est.pick_model(samples, codec=codec, profile=profile, preset=preset,
+                                   content_type=ct, height=p.height, parallel=parallel)
+            self._rate_cache[key] = model
+        rate = model.rate(_probe_bpp(p))
         units = est.work_units(p.width, p.height, p.fps, p.duration_s)
         return est.file_seconds(units, rate), rate.approx
 
@@ -1590,6 +1593,10 @@ class JobManager:
     def _cleanup_workdir(self, job: Job) -> None:
         if job.work_dir:
             shutil.rmtree(job.work_dir, ignore_errors=True)
+
+
+def _probe_bpp(p: ProbeResult) -> float:
+    return est.source_bpp(p.size_bytes, p.width, p.height, p.fps, p.duration_s)
 
 
 def _local_minutes() -> int:

@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import ClassVar
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -239,6 +239,7 @@ class Database:
         ("reference_bpp", "content_type", "TEXT NOT NULL DEFAULT 'live_action'"),
         ("job", "eight_bit", "INTEGER NOT NULL DEFAULT 0"),
         ("job", "src_mtime_ns", "INTEGER"),
+        ("encode_stat", "src_bpp", "REAL NOT NULL DEFAULT 0"),
     ]
 
     def _migrate(self) -> None:
@@ -280,6 +281,36 @@ class Database:
             self._conn.execute(
                 "UPDATE encode_profile SET crf_av1 = 42 WHERE name = 'Mini' AND crf_av1 = 46"
             )
+
+        # v7: encode speed samples now carry the source's bits per pixel (time
+        # estimates depend on it). Recover it for the samples already stored:
+        # a sample is matched to its job through the amount of picture encoded.
+        if old_version < 7:
+            self._backfill_sample_bpp()
+
+    def _backfill_sample_bpp(self) -> None:
+        from ..jobs.estimate import source_bpp, work_units
+
+        jobs = [
+            (work_units(r["width"], r["height"], r["fps"], r["duration_s"]),
+             source_bpp(r["size_src_bytes"], r["width"], r["height"], r["fps"], r["duration_s"]))
+            for r in self._conn.execute(
+                "SELECT j.size_src_bytes, m.width, m.height, m.fps, m.duration_s "
+                "FROM job j JOIN media_file m ON m.id = j.media_file_id "
+                "WHERE j.size_src_bytes > 0 AND m.duration_s > 0"
+            ).fetchall()
+        ]
+        jobs = [(u, b) for u, b in jobs if u > 0 and b > 0]
+        if not jobs:
+            return
+        for row in self._conn.execute(
+            "SELECT id, units FROM encode_stat WHERE src_bpp = 0"
+        ).fetchall():
+            units, bpp = min(jobs, key=lambda j: abs(j[0] - row["units"]))
+            if abs(units - row["units"]) <= 0.01 * row["units"]:
+                self._conn.execute(
+                    "UPDATE encode_stat SET src_bpp = ? WHERE id = ?", (bpp, row["id"])
+                )
 
     def _has_column(self, table: str, column: str) -> bool:
         rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()

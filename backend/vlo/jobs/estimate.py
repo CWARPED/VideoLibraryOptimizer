@@ -19,6 +19,14 @@ preset, the CRF and the picture (animation vs grainy live action) all change
 the speed. The most specific level with enough samples wins; before any
 measurement a rough default is used and the estimate is flagged ``approx``.
 
+The source's bitrate matters as much as its type: a 25 Mb/s Blu-ray remux
+encodes about twice slower than a 9 Mb/s episode of the same size and length
+(more detail and grain to analyse), whatever its content type. A source lighter
+than anything measured is not assumed faster: only slowdowns are extrapolated. Each sample
+therefore keeps the source's bits per pixel, and a sample's speed is scaled to
+the file being estimated: ``speed ∝ bpp ** beta`` (``beta`` < 0, fitted on this
+machine's own encodes once they cover different bitrates).
+
 A batch's duration is simulated on the encode slots in queue order (each file
 goes to the first slot that frees up), which handles files of very different
 lengths better than "total ÷ slots".
@@ -27,6 +35,7 @@ lengths better than "total ÷ slots".
 from __future__ import annotations
 
 import heapq
+import math
 import statistics
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -51,6 +60,14 @@ _SVT_STEP = 1.45            # each SVT-AV1 preset step is roughly this much fast
 MIN_SAMPLES = 3     # a level needs this many samples to be trusted on its own
 RECENT = 15         # median over the most recent samples (the machine may change)
 
+# speed ∝ source_bpp ** beta. Measured -0.58 for x265 slow at 1080p (episodes at
+# 0.17 bpp vs remuxes at 0.5-0.65); the default is a bit more careful.
+BPP_BETA_DEFAULT = -0.5
+BPP_BETA_RANGE = (-0.9, -0.15)
+_BPP_FIT_MIN = 6          # samples needed to fit beta...
+_BPP_FIT_SPREAD = 1.5     # ...with bitrates spread by at least this factor
+_BPP_SCALE_MAX = 6.0      # never extrapolate further than this ratio
+
 
 @dataclass(slots=True)
 class Sample:
@@ -62,6 +79,7 @@ class Sample:
     units: float        # pixel-frames encoded
     active_s: float     # encoding time, pauses excluded
     concurrency: float  # average number of encodes running alongside (>= 1)
+    bpp: float = 0.0    # source bits per pixel (0 = unknown, older samples)
 
     @property
     def rate(self) -> float:
@@ -85,6 +103,15 @@ def work_units(width: int | None, height: int | None, fps: float | None,
     f = fps if fps and 0 < fps < 300 else 24.0
     d = duration_s or 0.0
     return float(w * h) ** PIXEL_EXP * f * d
+
+
+def source_bpp(size_bytes: int | None, width: int | None, height: int | None,
+               fps: float | None, duration_s: float | None) -> float:
+    """Bits per pixel of a source file (whole file size: known for every job,
+    even after the original was replaced). 0 when it cannot be computed."""
+    f = fps if fps and 0 < fps < 300 else 24.0
+    pixels = (width or 0) * (height or 0) * f * (duration_s or 0.0)
+    return (size_bytes or 0) * 8.0 / pixels if pixels > 0 else 0.0
 
 
 def height_bucket(height: int | None) -> str:
@@ -116,23 +143,81 @@ def _same_parallel(s: Sample, parallel: int) -> bool:
     return abs(max(1.0, s.concurrency) - max(1, parallel)) < 0.5
 
 
-def _level_rate(level: Sequence[Sample], parallel: int, need: int) -> float | None:
-    """Median speed of a level: samples taken at this parallelism if there are
-    enough of them, else every sample scaled to it."""
+def _level_points(level: Sequence[Sample], parallel: int,
+                  need: int) -> list[tuple[float, float]] | None:
+    """(speed, source bpp) of a level's recent samples: those taken at this
+    parallelism if there are enough of them, else every sample scaled to it."""
     recent = list(level)[-RECENT:]
-    exact = [s.rate for s in recent if _same_parallel(s, parallel)]
+    exact = [(s.rate, s.bpp) for s in recent if _same_parallel(s, parallel)]
     if len(exact) >= need:
-        return statistics.median(exact)
+        return exact
     if len(recent) >= need:
-        return statistics.median(s.rate_at(parallel) for s in recent)
+        return [(s.rate_at(parallel), s.bpp) for s in recent]
     return None
 
 
-def pick_rate(samples: Iterable[Sample], *, codec: str, profile: str, preset: str,
-              content_type: str, height: int | None, parallel: int = 1) -> Rate:
-    """Speed of one encode of this kind with ``parallel`` encodes running
-    (``samples`` oldest first)."""
+def fit_bpp_beta(samples: Sequence[Sample]) -> float:
+    """Exponent of ``speed ∝ bpp ** beta`` measured on this machine.
+
+    Samples are compared inside their own kind (profile, preset, resolution):
+    a faster preset must not be mistaken for an effect of the bitrate. Falls
+    back to the default until enough encodes of different bitrates exist.
+    """
+    groups: dict[tuple, list[tuple[float, float]]] = {}
+    for s in samples:
+        if s.bpp > 0 and s.active_s > 0 and s.units > 0:
+            groups.setdefault((s.profile, s.preset, height_bucket(s.height)), []).append(
+                (math.log(s.bpp), math.log(s.rate_at(1))))
+    sxx = sxy = 0.0
+    n = 0
+    spread = 1.0
+    for pts in groups.values():
+        if len(pts) < 2:
+            continue
+        mx = sum(x for x, _ in pts) / len(pts)
+        my = sum(y for _, y in pts) / len(pts)
+        sxx += sum((x - mx) ** 2 for x, _ in pts)
+        sxy += sum((x - mx) * (y - my) for x, y in pts)
+        n += len(pts)
+        xs = [x for x, _ in pts]
+        spread = max(spread, math.exp(max(xs) - min(xs)))
+    if n < _BPP_FIT_MIN or spread < _BPP_FIT_SPREAD or sxx <= 0:
+        return BPP_BETA_DEFAULT
+    return min(BPP_BETA_RANGE[1], max(BPP_BETA_RANGE[0], sxy / sxx))
+
+
+@dataclass(slots=True)
+class RateModel:
+    """Speed of one kind of encode, as (speed, source bpp) measurements: the
+    speed for a given file is their median once each is scaled to its bitrate."""
+
+    points: list[tuple[float, float]]
+    beta: float
+    approx: bool
+    samples: int
+    # Lightest source ever measured: below it nothing proves an encode gets
+    # faster, so a lighter file is timed like that one (estimates must not be
+    # optimistic: slower is extrapolated, faster is not).
+    bpp_floor: float = 0.0
+
+    def rate(self, bpp: float | None = None) -> Rate:
+        if bpp and bpp > 0:
+            bpp = max(bpp, self.bpp_floor)
+            lo, hi = 1.0 / _BPP_SCALE_MAX, _BPP_SCALE_MAX
+            values = [r * min(hi, max(lo, bpp / b)) ** self.beta if b > 0 else r
+                      for r, b in self.points]
+        else:
+            values = [r for r, _ in self.points]
+        return Rate(statistics.median(values), self.approx, self.samples)
+
+
+def pick_model(samples: Iterable[Sample], *, codec: str, profile: str, preset: str,
+               content_type: str, height: int | None, parallel: int = 1) -> RateModel:
+    """Measurements to use for one kind of encode with ``parallel`` encodes
+    running (``samples`` oldest first)."""
     same_codec = [s for s in samples if s.codec == codec and s.active_s > 0 and s.units > 0]
+    beta = fit_bpp_beta(same_codec)
+    floor = min((s.bpp for s in same_codec if s.bpp > 0), default=0.0)
     b = height_bucket(height)
     levels = [
         [s for s in same_codec if s.profile == profile and s.content_type == content_type
@@ -143,15 +228,24 @@ def pick_rate(samples: Iterable[Sample], *, codec: str, profile: str, preset: st
     ]
     for need in (MIN_SAMPLES, 1):
         for level in levels:
-            value = _level_rate(level, parallel, need)
-            if value is not None:
-                return Rate(value, approx=False, samples=len(level))
+            points = _level_points(level, parallel, need)
+            if points is not None:
+                return RateModel(points, beta, False, len(level), floor)
     if same_codec:  # other presets measured on this machine: scale them
         mult = _preset_mult(codec, preset)
-        scaled = [s.rate_at(parallel) * mult / _preset_mult(codec, s.preset)
+        scaled = [(s.rate_at(parallel) * mult / _preset_mult(codec, s.preset), s.bpp)
                   for s in same_codec[-RECENT:]]
-        return Rate(statistics.median(scaled), approx=True, samples=len(same_codec))
-    return Rate(default_rate(codec, preset, parallel), approx=True, samples=0)
+        return RateModel(scaled, beta, True, len(same_codec), floor)
+    return RateModel([(default_rate(codec, preset, parallel), 0.0)], beta, approx=True, samples=0)
+
+
+def pick_rate(samples: Iterable[Sample], *, codec: str, profile: str, preset: str,
+              content_type: str, height: int | None, parallel: int = 1,
+              bpp: float | None = None) -> Rate:
+    """Speed of one encode of this kind (and of this source bitrate, when
+    ``bpp`` is given) with ``parallel`` encodes running."""
+    return pick_model(samples, codec=codec, profile=profile, preset=preset,
+                      content_type=content_type, height=height, parallel=parallel).rate(bpp)
 
 
 def file_seconds(units: float, rate: Rate) -> float:
