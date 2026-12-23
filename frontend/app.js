@@ -13,7 +13,9 @@ async function api(path, opts) {
   if (!res.ok) {
     let detail = res.statusText;
     try { detail = (await res.json()).detail || detail; } catch (_) {}
-    throw new Error(t(detail));
+    // A refused field (422) comes as a list of problems.
+    if (Array.isArray(detail)) detail = detail.map(d => d.msg || "").filter(Boolean).join(" · ") || res.statusText;
+    throw new Error(tServer(detail));
   }
   return res.status === 204 ? null : res.json();
 }
@@ -133,6 +135,7 @@ const state = {
   jobs: [],
   queuePaused: false,    // global queue pause (running encodes frozen, no new jobs start)
   queueStopped: false,   // queue stopped: running work finishes, no new jobs start
+  queueAuto: null,       // {hold: "schedule"|"busy"|null, override, resume_at}: see extras.js
   queueExpanded: new Set(), // series/season groups unfolded in the queue (folded by default)
   openChecks: new Set(), // job ids whose validation details are expanded
   selMovies: new Set(),
@@ -236,6 +239,7 @@ function handleWS(m) {
     case "queue":
       if (typeof m.paused === "boolean") state.queuePaused = m.paused;
       if (typeof m.stopped === "boolean") state.queueStopped = m.stopped;
+      if (m.auto) state.queueAuto = m.auto;
       refreshQueueBadge(m);
       renderQueueSoon();
       break;
@@ -261,6 +265,7 @@ async function fetchJobs() {
     state.jobs = r.jobs;
     state.queuePaused = !!r.paused;
     state.queueStopped = !!r.stopped;
+    state.queueAuto = r.auto || null;
     state.queueEst = r.estimate || null;
     state.jobsAt = Date.now();
     refreshQueueBadge();
@@ -276,6 +281,7 @@ function setStats(totalGain, count) {
   el.classList.remove("hidden");
   el.innerHTML = `${icon("disk")}<span>${fmtBytes(totalGain)}</span><span class="gt-long">${tn(count, "économisés · {n} réencodage", "économisés · {n} réencodages")}</span>`;
   el.title = tn(count, "{size} économisés grâce à {n} réencodage validé", "{size} économisés grâce à {n} réencodages validés", { size: fmtBytes(totalGain) });
+  fitTopbar();
 }
 async function loadStats() {
   try {
@@ -294,6 +300,7 @@ function renderSysmon(d) {
   const el = document.getElementById("sysmon");
   if (!el || !d) return;
   state.sys = d;
+  const firstShow = el.classList.contains("hidden");
   el.classList.remove("hidden");
   const { cpu, mem, temp } = sysParts(d);
   const hot = cpu != null && cpu >= 85 ? "hot" : "";
@@ -312,6 +319,7 @@ function renderSysmon(d) {
     (temp != null ? ` · ${temp}°C (${d.temp_source})` : " · " + t("température indisponible"));
   const sheetSys = document.getElementById("sheet-sys");
   if (sheetSys) sheetSys.innerHTML = sysLine();
+  if (firstShow) fitTopbar();
 }
 function sysLine() {
   const { cpu, mem, temp } = sysParts(state.sys);
@@ -345,6 +353,8 @@ function queueStatus() {
   if (state.queuePaused) mode = "paused";
   else if (state.queueStopped) mode = busy ? "finishing" : "stopped";
   else mode = busy || waiting ? "running" : "idle";
+  // Launched, but waiting for the time window / for the PC to be free.
+  if (!state.queuePaused && !state.queueStopped && autoHold() && (waiting || c(["PAUSED"]))) mode = "held";
   const pct = enc.length ? Math.round(Math.min(...enc.map(j => (j.progress || 0) * 100))) : null;
   return { mode, busy, waiting, enc: enc.length, pct, live: c(["COPYING_IN", "ENCODING", "PAUSED"]) };
 }
@@ -394,7 +404,12 @@ function renderQctl() {
   const el = document.getElementById("qctl");
   if (!el) return;
   const q = queueStatus();
-  if (q.mode === "idle" || (q.mode === "stopped" && !q.waiting)) { el.classList.add("hidden"); el.innerHTML = ""; qctlLast = ""; return; }
+  if (q.mode === "idle" || (q.mode === "stopped" && !q.waiting)) {
+    const was = qctlLast;
+    el.classList.add("hidden"); el.innerHTML = ""; qctlLast = "";
+    if (was) fitTopbar();
+    return;
+  }
   el.classList.remove("hidden");
   const pct = q.pct != null ? `<span class="qctl-pct" title="${t("Encodage en cours")}">${t("{pct} %", { pct: q.pct })}</span>` : "";
   const stopBtn = `<button class="btn bad sm icon" data-q="stop" title="${t("Arrêter les traitements…")}" aria-label="${t("Arrêter les traitements")}">${icon("stop")}</button>`;
@@ -403,6 +418,8 @@ function renderQctl() {
     html = `<button class="btn good sm" data-q="launch" title="${tn(q.waiting, "Lancer la file ({n} fichier en attente)", "Lancer la file ({n} fichiers en attente)")}">${icon("play")}<span>${t("Lancer")}</span><span class="qctl-n">${q.waiting}</span></button>`;
   } else if (q.mode === "running") {
     html = `${pct}<button class="btn ghost sm icon" data-q="pause" ${q.enc ? "" : "disabled"} title="${t("Pause")}" aria-label="${t("Pause")}">${icon("pause")}</button>${stopBtn}`;
+  } else if (q.mode === "held") {
+    html = `<span class="qctl-pct warn-txt qctl-held" title="${esc(autoHoldTitle())}">${icon("clock")}<span>${esc(autoHoldText())}</span></span><button class="btn good sm icon" data-q="now" title="${t("Lancer maintenant")}" aria-label="${t("Lancer maintenant")}">${icon("play")}</button>${stopBtn}`;
   } else if (q.mode === "paused") {
     html = `<span class="qctl-pct warn-txt">${t("En pause")}</span><button class="btn good sm icon" data-q="launch" title="${t("Reprendre")}" aria-label="${t("Reprendre")}">${icon("play")}</button>${stopBtn}`;
   } else {  // finishing
@@ -411,10 +428,12 @@ function renderQctl() {
   if (html === qctlLast) return;  // live % updates: no flicker, keeps focus
   qctlLast = html;
   el.innerHTML = html;
+  fitTopbar();
   el.querySelectorAll("[data-q]").forEach(b => b.addEventListener("click", (e) => {
     e.stopPropagation();
     const a = b.dataset.q;
     if (a === "launch") launchQueue();
+    else if (a === "now") runQueueNow();
     else if (a === "pause") queueCmd("/api/jobs/pause-all", t("File en pause"));
     else askStop(queueStatus());
   }));
@@ -457,7 +476,24 @@ function renderNav() {
     `<button class="bnav-item ${moreActive ? "active" : ""}" id="bnav-more" type="button">${icon("more")}<span>${t("Plus")}</span></button>`;
   document.getElementById("bnav-more").addEventListener("click", openMoreSheet);
   refreshQueueBadge();
+  fitTopbar();
 }
+// The top bar holds the tabs plus live controls whose width changes (queue
+// state, language): when the tabs no longer fit, drop the least useful parts
+// one by one (tab icons, app name, system monitor), then show the tabs as icons.
+const TOPBAR_STEPS = ["tb-1", "tb-2", "tb-3", "tb-4"];
+function fitTopbar() {
+  const bar = document.querySelector(".topbar"), tabs = document.getElementById("tabs");
+  if (!bar || !tabs) return;
+  bar.classList.remove(...TOPBAR_STEPS);
+  if (isPhone()) return;
+  for (const step of TOPBAR_STEPS) {
+    if (tabs.scrollWidth <= tabs.clientWidth + 1) break;
+    bar.classList.add(step);
+  }
+}
+window.addEventListener("resize", fitTopbar);
+
 function openMoreSheet() {
   const items = NAV.filter(n => !n.phone).map(n =>
     `<a class="sheet-item ${state.view === n.view ? "active" : ""}" href="${href(n.view)}">${icon(n.icon)}${n.label}</a>`).join("");
@@ -691,6 +727,7 @@ async function encodeIds(ids, label) {
 function renderScan() {
   app.innerHTML = `
     <div class="page-head"><h2>${t("Scanner la bibliothèque")}</h2></div>
+    ${state.movies.length || state.series.some(x => x.n_candidates) ? simpleCard() : ""}
     <div class="panel">
       <label class="field" style="margin-bottom:8px"><span>${t("Dossier à analyser (sous-dossiers inclus)")}</span></label>
       <div class="scan-form">
@@ -975,7 +1012,7 @@ function renderMovies() {
   app.innerHTML = `
     <div class="page-head">
       <h2>${t("Films")} <span class="count">${all.length}</span></h2>
-      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="m-more" title="${t("Plus d'actions")}" aria-label="${t("Plus d'actions")}">${icon("more")}</button></div></div>
+      <div class="actions"><button class="btn ghost sm" data-simple>${icon("play")}${t("Mode simple")}</button><div class="menu-wrap"><button class="btn ghost sm icon" id="m-more" title="${t("Plus d'actions")}" aria-label="${t("Plus d'actions")}">${icon("more")}</button></div></div>
     </div>
     <div class="toolbar">
       <div class="search">${icon("scan")}<input type="search" id="m-q" placeholder="${t("Rechercher un film")}" value="${esc(state.movieQuery)}" autocomplete="off"></div>
@@ -1117,7 +1154,7 @@ function renderSeries() {
   app.innerHTML = `
     <div class="page-head">
       <h2>${t("Séries")} <span class="count">${ss.length}</span></h2>
-      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="s-more" title="${t("Plus d'actions")}" aria-label="${t("Plus d'actions")}">${icon("more")}</button></div></div>
+      <div class="actions"><button class="btn ghost sm" data-simple>${icon("play")}${t("Mode simple")}</button><div class="menu-wrap"><button class="btn ghost sm icon" id="s-more" title="${t("Plus d'actions")}" aria-label="${t("Plus d'actions")}">${icon("more")}</button></div></div>
     </div>
     ${isPhone() ? `<div class="toolbar">${sortSelect("s-sort", state.seriesSort, SERIES_SORTS)}</div>` : ""}
     ${list}
@@ -2102,6 +2139,7 @@ function renderQueue() {
       </div>
     </div>
     ${paused ? `<div class="banner">${icon("pause")}${t("File en pause : encodages figés, aucun ne démarre.")}</div>` : ""}
+    ${!paused && !stopped && autoHold() && (nQueued || count(["PAUSED"])) ? `<div class="banner">${icon("clock")}<span>${esc(autoHoldTitle())}</span><button class="btn ghost sm" id="q-run-now">${t("Lancer maintenant")}</button></div>` : ""}
     ${stopped && nLive ? `<div class="banner">${icon("stop")}${tn(nLive, "Arrêt en cours : {n} traitement se termine, aucun nouveau ne démarre.", "Arrêt en cours : {n} traitements se terminent, aucun nouveau ne démarre.")}</div>` : ""}
     ${stopped && !nLive && nQueued ? `<div class="banner">${icon("stop")}${tn(nQueued, "File arrêtée : {n} fichier attend. « Lancer la file » quand tu veux.", "File arrêtée : {n} fichiers attendent. « Lancer la file » quand tu veux.")}</div>` : ""}
     ${jobs.length ? `<div class="qsummary">
@@ -2148,6 +2186,7 @@ function renderQueue() {
   onClick("q-confirm-all", confirmAllJobs);
   onClick("q-pause-all", () => bulk("/api/jobs/pause-all", t("File en pause")));
   onClick("q-resume-all", launchQueue);
+  onClick("q-run-now", runQueueNow);
   onClick("q-more", (e) => openMenu(e.currentTarget, [
     { icon: "fold", label: allSeriesCollapsed ? t("Déplier les séries") : t("Replier les séries"), disabled: groupKeys.length === 0,
       run: () => {
@@ -2249,7 +2288,7 @@ function jobCard(j) {
     actions = `<button class="btn good sm" data-act="resume">${icon("play")}${t("Reprendre")}</button>
       <button class="btn bad sm" data-act="forcestop">${icon("stop")}${t("Arrêter")}</button>`;
   } else if (j.state === "AWAITING_CONFIRMATION") {
-    body = (j.error_message ? `<div class="err-box" style="margin-bottom:8px">${esc(j.error_message)}</div>` : "")
+    body = (j.error_message ? `<div class="err-box" style="margin-bottom:8px">${esc(tServer(j.error_message))}</div>` : "")
       + validationBlock(j);
     actions = `<a class="btn ghost sm" href="${href("preview", j.id)}">${icon("play")}${t("Aperçu")}</a>
       <button class="btn good sm" data-act="confirm">${icon("check")}${t("Valider et remplacer")}</button>
@@ -2267,7 +2306,7 @@ function jobCard(j) {
   } else if (j.state === "CANCELLED") {
     actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Relancer")}</button>`;
   } else if (j.state === "FAILED") {
-    body = `<div class="err-box">${esc(j.error_message || t("échec"))}</div>`;
+    body = `<div class="err-box">${esc(tServer(j.error_message) || t("échec"))}</div>`;
     actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Réessayer")}</button>`;
   } else if (j.state === "DONE") {
     body = `<div class="vsum"><span class="gain">−${fmtBytes(j.gain_bytes)}</span><span class="muted">${fmtBytes(j.size_src_bytes)} → ${fmtBytes(j.size_out_bytes)}</span></div>`;
@@ -2772,6 +2811,8 @@ async function renderSettings() {
       <button class="btn" id="set-enc-save">${t("Enregistrer")}</button>
     </div>
 
+    ${settingsAutomationPanel(data)}
+
     <div class="panel">
       <h3>${t("Corbeille")}</h3>
       <div class="section-hint">${t("Après un remplacement, l'original est déplacé dans {dir} à la racine du dossier scanné, puis supprimé après ce délai. On peut le remettre en place depuis la file.", { dir: "<code>.vlo-corbeille</code>" })}</div>
@@ -2785,6 +2826,8 @@ async function renderSettings() {
       </div>
       <div class="section-hint" style="margin-top:8px">${t("0 = pas de corbeille : l'original est supprimé dès la validation.")}</div>
     </div>
+
+    ${settingsIntegrationsPanels(data)}
 
     <div class="panel" id="sec-panel">
       <h3>${t("Accès depuis les autres appareils")}</h3>
@@ -2863,6 +2906,8 @@ async function renderSettings() {
       </div>
     </div>
 
+    ${settingsLanguagePanel()}
+
     <div class="panel">
       <h3>${t("Assistant de démarrage")}</h3>
       <div class="section-hint">${t("Revoir l'explication et refaire les réglages de base (mot de passe, ffmpeg, TMDB, bibliothèque).")}</div>
@@ -2871,9 +2916,10 @@ async function renderSettings() {
   document.getElementById("set-onb").addEventListener("click", () => showOnboarding());
 
   const save = async (payload, msg) => {
-    try { await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) }); toast(msg); }
-    catch (e) { toast(e.message, true); }
+    try { await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) }); toast(msg); return true; }
+    catch (e) { toast(e.message, true); return false; }
   };
+  bindSettingsExtras(save);
   document.getElementById("set-wd-save").addEventListener("click", () =>
     save({ work_dir: document.getElementById("set-wd").value.trim() }, t("Dossier de travail enregistré")));
   document.getElementById("set-save").addEventListener("click", () => save({
@@ -3015,7 +3061,7 @@ async function showLogin() {
         body: JSON.stringify({ password: pw.value }),
       });
       if (!r.ok) {
-        let d = t("Erreur"); try { d = t((await r.json()).detail || "Erreur"); } catch (_) {}
+        let d = t("Erreur"); try { d = tServer((await r.json()).detail) || d; } catch (_) {}
         err.textContent = d.charAt(0).toUpperCase() + d.slice(1);
         pw.select();
         return;

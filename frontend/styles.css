@@ -130,7 +130,7 @@ h3 { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
 .section-hint { color: var(--muted); font-size: 13px; margin: -6px 0 12px; }
 
 /* ---------- forms ------------------------------------------------------- */
-input[type=text], input[type=password], input[type=number], input[type=search], select, textarea {
+input[type=text], input[type=password], input[type=number], input[type=search], input[type=time], select, textarea {
   background: var(--panel-2); border: 1px solid var(--line-2); color: var(--text);
   padding: 9px 12px; border-radius: var(--radius-sm); font: inherit; font-size: 14px;
   min-height: var(--tap); transition: border-color .15s, box-shadow .15s;
@@ -757,3 +757,58 @@ td.yield { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mcard .mc-foot.tight .gain-bar { display: none; }
 .mcard .mc-foot.tight .gain-cell { justify-content: flex-end; }
 @media (max-width: 1040px) { table.series-list .col-sec { display: none; } }
+
+/* ---- simple mode (dialog) ---- */
+.simple-card { display: flex; align-items: center; gap: 16px; justify-content: space-between; }
+.simple-card h3 { margin: 0 0 4px; }
+.simple-card .section-hint { margin: 0; }
+.simple-card .btn { flex: none; }
+dialog.ask.simple { width: min(440px, calc(100vw - 24px)); }
+.sm-label { color: var(--muted); font-size: 12px; font-weight: 500; margin: 14px 0 6px; }
+.sm-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.sm-choices.two { display: grid; grid-template-columns: 1fr 1fr; }
+.sm-choices button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 12px; cursor: pointer;
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: var(--radius-sm); font: inherit; font-size: 14px; }
+.sm-choices button small { color: var(--muted); font-size: 12px; }
+.sm-choices button, .sm-choices button small { text-align: left; }
+.sm-choices button.on { border-color: var(--accent); background: var(--panel-3); box-shadow: inset 0 0 0 1px var(--accent); }
+.sm-other { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; }
+.sm-other input { width: 92px; }
+.sm-result { margin: 16px 0; padding: 12px; min-height: 76px; background: var(--panel-2); border-radius: var(--radius-sm); font-size: 14px; }
+.sm-result .sm-main { font-size: 16px; margin-bottom: 4px; }
+.sm-result .g { color: var(--good); font-weight: 600; }
+dialog.ask.simple .ask-btns .btn { align-items: center; }
+
+/* ---- settings: automation, integrations ---- */
+.section-hint.sub, .au-times.sub { margin: 0 0 12px 30px; }
+.au-times { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; color: var(--muted); font-size: 13px; }
+.au-times input, .au-times select { width: auto; margin-left: 6px; }
+details.fold > summary { display: flex; align-items: center; gap: 10px; cursor: pointer; list-style: none; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary h3 { margin: 0; }
+details.fold > summary::after { content: "▸"; margin-left: auto; color: var(--muted); }
+details.fold[open] > summary::after { content: "▾"; }
+details.fold[open] > summary { margin-bottom: 14px; }
+.ig-block { border-top: 1px solid var(--line); padding: 12px 0 4px; }
+.ig-name { font-weight: 600; margin-bottom: 8px; }
+.ig-test { margin: -4px 0 10px; align-items: center; }
+.good-txt { color: var(--good); }
+.bad-txt { color: var(--bad); }
+@media (max-width: 760px) {
+  .simple-card { flex-direction: column; align-items: stretch; }
+}
+
+/* queue held by the automation (top bar) */
+.qctl .qctl-held { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.qctl .qctl-held svg { width: 15px; height: 15px; }
+.banner .btn { margin-left: auto; flex: none; }
+@media (max-width: 760px) { .qctl .qctl-held span { display: none; } }
+
+/* top bar: fitTopbar() adds these one by one while the tabs do not fit */
+.topbar.tb-1 .tab svg { display: none; }
+.topbar.tb-2 .brand-name { display: none; }
+.topbar.tb-3 .sysmon { display: none; }
+.topbar.tb-4 .tab svg { display: inline-block; }
+.topbar.tb-4 .tab > span:not(.badge) { display: none; }
+.topbar.tb-4 .tab { padding: 8px 10px; }
+input[type=time] { color-scheme: dark; }
