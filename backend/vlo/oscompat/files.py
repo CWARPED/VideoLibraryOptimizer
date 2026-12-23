@@ -16,6 +16,21 @@ def flush_to_disk(fd: int) -> None:
     os.fsync(fd)
 
 
+def flush_chunk(fd: int) -> None:
+    """Push the chunk just written to the storage, during a long copy.
+
+    Linux: without it, gigabytes written to a network share sit in RAM waiting
+    to be sent, and every program the app starts meanwhile (ffmpeg, ffprobe)
+    hangs until they are all on the server: the child process inherits the
+    file, closes it when it starts, and closing a CIFS file waits for its
+    pending data. Measured on a NAS: launches blocked for the whole upload (5
+    min for 10 GB) without it, 0.1 s with it, same copy speed.
+    Windows: child processes do not inherit the file; nothing to do.
+    """
+    if not IS_WINDOWS:
+        os.fsync(fd)
+
+
 def drop_file_cache(fd: int) -> bool:
     """Ask the OS to forget its cached pages for ``fd``. Returns True if done.
 

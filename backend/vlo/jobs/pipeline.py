@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ..config import TRASH_DIRNAME
 from ..oscompat import long_path, spawn_kwargs
-from ..oscompat.files import drop_file_cache, flush_to_disk
+from ..oscompat.files import drop_file_cache, flush_chunk, flush_to_disk
 
 _TIME_RE = re.compile(r"time=(\d+):(\d\d):(\d\d(?:\.\d+)?)")
 
@@ -140,6 +140,7 @@ def copy_verified(src: Path, dst: Path) -> str:
                     break
                 h.update(buf)
                 fdst.write(buf)
+                flush_chunk(fdst.fileno())  # keeps ffmpeg launches from hanging
             flush_to_disk(fdst.fileno())
             drop_file_cache(fdst.fileno())
         shutil.copystat(s, d)

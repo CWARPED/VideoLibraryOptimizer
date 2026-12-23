@@ -4,6 +4,7 @@ crash recovery, trash purge."""
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,19 @@ async def test_corrupted_copy_back_leaves_library_untouched(tmp_path, db, monkey
     await mgr.confirm(job_id)  # retry works
     assert jobs_repo.get(job_id).state is JobState.DONE
     await mgr.stop()
+
+
+def test_copy_verified_flushes_every_chunk(tmp_path, monkeypatch):
+    """Data left pending on a network share blocks every ffmpeg launch until
+    it is sent (see oscompat.files.flush_chunk): no chunk may stay unflushed."""
+    monkeypatch.setattr(pipeline, "_COPY_CHUNK", 1000)
+    flushed = []
+    monkeypatch.setattr(pipeline, "flush_chunk", lambda fd: flushed.append(os.fstat(fd).st_size))
+    a, b = tmp_path / "a.bin", tmp_path / "b.bin"
+    a.write_bytes(os.urandom(3500))
+    pipeline.copy_verified(a, b)
+    assert flushed == [1000, 2000, 3000, 3500]
+    assert b.read_bytes() == a.read_bytes()
 
 
 def test_copy_verified_roundtrip(tmp_path):
