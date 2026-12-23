@@ -841,3 +841,15 @@ details.fold[open] > summary { margin-bottom: 14px; }
 input[type=time] { color-scheme: dark; }
 
 .nw { white-space: nowrap; }
+
+/* season actions menu: after the chips on desktop, on the title row on a phone */
+.job-group-chips { order: 2; }
+.job-group-more { order: 3; flex: none; }
+.job-group-live { order: 4; }
+.job-group-more .menu { right: 0; left: auto; }
+@media (max-width: 760px) {
+  /* at the end of the chips row: it must not add a row to every season header */
+  .job-group-head:has(.job-group-more) .job-group-chips { width: auto; flex: 0 0 calc(100% - 24px - 54px); }
+  .job-group-more { margin-left: auto; }
+  .job-group-more .menu { right: 10px; left: 10px; }
+}

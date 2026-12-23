@@ -2079,7 +2079,8 @@ function groupCard(g) {
   const nRunning = cnt(RUNNING_STATES);
   const nWaiting = cnt(["QUEUED", "READY"]);
   const nDone = cnt(["DONE"]);
-  const nFail = cnt(["FAILED", "REJECTED", "CANCELLED"]);
+  const nFail = cnt(["FAILED", "REJECTED"]);
+  const nCancelled = cnt(["CANCELLED"]);
   const gain = jobsArr.filter(j => j.state === "DONE").reduce((s, j) => s + (j.gain_bytes || 0), 0);
   const ends = jobsArr.map(j => j.est && j.est.end_in_s).filter(x => x != null);
   const qe = state.queueEst;
@@ -2093,6 +2094,7 @@ function groupCard(g) {
     nSendQ ? `<span class="chip good">${tn(nSendQ, "{n} validé · à renvoyer", "{n} validés · à renvoyer")}</span>` : "",
     nDone ? `<span class="chip good">${tn(nDone, "{n} terminé", "{n} terminés")}${gain ? ` · −${fmtBytes(gain)}` : ""}</span>` : "",
     nFail ? `<span class="chip bad">${tn(nFail, "{n} échec", "{n} échecs")}</span>` : "",
+    nCancelled ? `<span class="chip">${tn(nCancelled, "{n} annulé", "{n} annulés")}</span>` : "",
     endChip,
   ].join("");
   const body = collapsed ? "" : `<div class="job-group-body">${jobsArr.map(jobCard).join("")}</div>`;
@@ -2101,6 +2103,7 @@ function groupCard(g) {
       <span class="chev">▾</span>
       <div class="job-group-title">${esc(g.series)} <span class="muted">· ${t("Saison {n}", { n: g.season })}</span></div>
       <span class="muted job-group-count">${plural(n, "épisode")}</span>
+      ${cnt(STOPPABLE_STATES) || cnt(["CANCELLED"]) ? `<div class="menu-wrap job-group-more"><button class="btn ghost sm icon" data-group-more="${esc(g.key)}" title="${t("Actions sur la saison")}" aria-label="${t("Actions sur la saison")}">${icon("more")}</button></div>` : ""}
       <div class="job-group-chips">${chips}
         ${nAwait ? `<button class="btn good sm" data-group-confirm="${esc(g.key)}">${icon("check")}${t("Valider ({n})", { n: nAwait })}</button>` : ""}</div>
       ${groupLiveLine(jobsArr)}
@@ -2240,6 +2243,46 @@ function renderQueue() {
     ev.stopPropagation();
     confirmGroup(b.getAttribute("data-group-confirm"));
   }));
+  app.querySelectorAll("[data-group-more]").forEach(b => b.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    openGroupMenu(b, b.getAttribute("data-group-more"));
+  }));
+}
+// Whole-season actions from a group header: cancel what is not finished yet
+// (reversible: "Relancer" puts the cancelled/stopped episodes back in the queue).
+function groupJobs(key, states) {
+  return state.jobs.filter(j => {
+    if (!states.includes(j.state)) return false;
+    const ep = parseEpisode(j.filename);
+    return ep && episodeGroupKey(ep) === key;
+  });
+}
+async function groupAction(key, act) {
+  const jobs = groupJobs(key, act === "cancel" ? STOPPABLE_STATES : ["STOPPED", "CANCELLED"]);
+  if (!jobs.length) return;
+  if (act === "cancel") {
+    const live = jobs.filter(j => ["COPYING_IN", "ENCODING", "PAUSED"].includes(j.state)).length;
+    const msg = tn(jobs.length, "Annuler {n} épisode de cette saison ?", "Annuler {n} épisodes de cette saison ?")
+      + (live ? "\n" + tn(live, "{n} encodage en cours sera perdu.", "{n} encodages en cours seront perdus.") : "")
+      + "\n" + t("Tu pourras les relancer depuis ce menu.");
+    if (!confirm(msg)) return;
+  }
+  let ok = 0, fail = 0;
+  for (const j of jobs) {
+    try { await api(`/api/jobs/${j.id}/${act}`, { method: "POST" }); ok++; }
+    catch (_) { fail++; }
+  }
+  const done = act === "cancel" ? tn(ok, "{n} épisode annulé", "{n} épisodes annulés") : tn(ok, "{n} épisode remis dans la file", "{n} épisodes remis dans la file");
+  toast(fail ? `${done} · ${tn(fail, "{n} échec", "{n} échecs")}` : done, fail > 0);
+  fetchJobs();
+}
+function openGroupMenu(anchor, key) {
+  const nCancel = groupJobs(key, STOPPABLE_STATES).length;
+  const nRetry = groupJobs(key, ["STOPPED", "CANCELLED"]).length;
+  const items = [];
+  if (nRetry) items.push({ icon: "refresh", label: t("Relancer ({n})", { n: nRetry }), run: () => groupAction(key, "retry") });
+  if (nCancel) items.push({ icon: "x", label: t("Annuler la saison ({n})", { n: nCancel }), danger: true, run: () => groupAction(key, "cancel") });
+  if (items.length) openMenu(anchor, items);
 }
 // Sequential confirm: each triggers a copy-back + in-place replace (I/O heavy),
 // so we never fire them in parallel.
