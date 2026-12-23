@@ -231,6 +231,13 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
   padding: 12px 14px; margin-top: 16px;
 }
 .selbar .field { margin: 0; min-width: 170px; }
+/* Narrow window (not a phone): the selects shrink so the button stays on the row. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .selbar { flex-wrap: nowrap; }
+  .selbar .field { min-width: 0; flex: 0 1 190px; }
+  .selbar select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+  .selbar .sel-sum, .selbar .btn { flex: none; white-space: nowrap; }
+}
 .selbar .sel-sum { color: var(--muted); font-size: 13px; text-align: right; line-height: 1.3; }
 .selbar .sel-sum strong { color: var(--text); display: block; font-size: 14px; }
 .selbar .sel-sum .g { color: var(--good); font-weight: 600; }
@@ -582,11 +589,17 @@ tr.dim td, .mcard.dim { opacity: .55; }
      force it to the column width so it can't push past the screen edge. */
   .selbar select { width: 100%; min-width: 0; text-overflow: ellipsis; }
   .enc-toggle { display: inline-flex; background: none; border: 1px solid var(--line-2); color: var(--text); border-radius: 10px;
-    padding: 6px 10px; font: inherit; font-size: 12.5px; gap: 6px; align-items: center; min-height: 44px; max-width: 46%; text-align: left; line-height: 1.25; cursor: pointer; }
+    padding: 6px 10px; font: inherit; font-size: 12.5px; gap: 6px; align-items: center; min-height: 44px; max-width: 38vw; text-align: left; line-height: 1.25; cursor: pointer; }
   .enc-toggle svg { width: 16px; height: 16px; flex: 0 0 auto; color: var(--muted); }
-  .selbar .sel-sum { flex: 1; text-align: right; font-size: 12px; }
-  .selbar .sel-sum strong { font-size: 14px; }
-  .selbar .go { flex: 0 0 auto; }
+  /* One row, always: settings | summary (takes what is left, wraps inside) | button. */
+  .selbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
+  .selbar .enc-fields { grid-column: 1 / -1; }
+  .selbar .sel-sum { text-align: right; font-size: 12px; min-width: 0; }
+  .selbar .sel-sum strong { font-size: 13.5px; }
+  .selbar .sel-word { display: none; }
+  .selbar .sel-est { display: block; }
+  .selbar .sel-est .est { margin-left: 0; }
+  .selbar .go { padding-left: 14px; padding-right: 14px; white-space: nowrap; }
   .selbar .order-1 { order: 1; } .selbar .order-2 { order: 2; } .selbar .order-3 { order: 3; }
   .selbar .enc-fields { order: 0; }
   .selbar .spacer { display: none; }
@@ -826,3 +839,5 @@ details.fold[open] > summary { margin-bottom: 14px; }
 .topbar.tb-4 .tab > span:not(.badge) { display: none; }
 .topbar.tb-4 .tab { padding: 8px 10px; }
 input[type=time] { color-scheme: dark; }
+
+.nw { white-space: nowrap; }

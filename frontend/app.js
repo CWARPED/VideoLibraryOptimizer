@@ -680,7 +680,7 @@ function selSummary(n, gain, unit, ids) {
   if (!n) return `<span class="muted">${unit === "film" ? t("Coche des films") : t("Coche des épisodes")}</span>`;
   const key = selEstKey(ids || []);
   const est = selEst.key === key ? selEst.html : "";
-  return `<strong>${unit === "film" ? plural(n, "film") : plural(n, "épisode")}</strong><span class="g">−${fmtBytes(gain)}</span> ${t("estimés")}<span class="sel-est" id="sel-est">${est}</span>`;
+  return `<strong>${unit === "film" ? plural(n, "film") : plural(n, "épisode")}</strong><span class="g">−${fmtBytes(gain)}</span> <span class="sel-word">${t("estimés")}</span><span class="sel-est" id="sel-est">${est}</span>`;
 }
 // Encode time of the selected lot, computed by the server file by file.
 const selEst = { key: "", html: "", seq: 0, timer: null };
@@ -1228,7 +1228,7 @@ function updateSeriesListSum() {
     if (!sel.length) el.innerHTML = `<span class="muted">${t("Coche des séries")}</span>`;
     else {
       const key = selEstKey(slugs);
-      el.innerHTML = `<strong>${plural(sel.length, "série")} · ${plural(n, "épisode")}</strong><span class="g">−${fmtBytes(gain)}</span> ${t("estimés")}<span class="sel-est" id="sel-est">${selEst.key === key ? selEst.html : ""}</span>`;
+      el.innerHTML = `<strong><span class="nw">${plural(sel.length, "série")} ·</span> <span class="nw">${isPhone() ? plural(n, "ép.", "ép.") : plural(n, "épisode")}</span></strong><span class="g">−${fmtBytes(gain)}</span> <span class="sel-word">${t("estimés")}</span><span class="sel-est" id="sel-est">${selEst.key === key ? selEst.html : ""}</span>`;
     }
   }
   refreshSelEstimate(slugs, { series_slugs: slugs });
