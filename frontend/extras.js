@@ -4,10 +4,38 @@
 // Loaded after app.js and uses its helpers (api, t, toast, state, …).
 
 // ---------- simple mode: a goal + a time budget, the app picks the files ----------
-const SIMPLE_BUDGETS = [2, 8, 24, 72];  // hours
-function simpleBudgetLabel(h) {
-  if (h === 8) return t("Cette nuit · 8 h");
-  return h >= 48 ? t("{n} jours", { n: h / 24 }) : t("{n} h", { n: h });
+const SIMPLE_MAX_H = 72;  // the slider covers the next 3 days
+function simpleDurLabel(h) {
+  const d = Math.floor(h / 24), r = h % 24;
+  if (!d) return t("{n} h", { n: h });
+  return r ? t("{d} j {h} h", { d, h: r }) : tn(d, "{n} jour", "{n} jours");
+}
+// Sky of the next 3 days as a CSS gradient (night blue -> day yellow), starting
+// now: the slider shows at a glance which nights and days a duration covers.
+function simpleSkyGradient(now) {
+  const night = [22, 30, 66], day = [246, 200, 92];
+  const stops = [];
+  for (let h = 0; h <= SIMPLE_MAX_H; h += 1) {
+    const at = new Date(now.getTime() + h * 3600e3);
+    const hour = at.getHours() + at.getMinutes() / 60;
+    // 0 at night, 1 in full daylight; dawn from 5 to 9 h, dusk from 18 to 22 h.
+    const up = Math.min(1, Math.max(0, (hour - 5) / 4)), down = Math.min(1, Math.max(0, (22 - hour) / 4));
+    const k = Math.min(up, down);
+    const c = night.map((n, i) => Math.round(n + (day[i] - n) * k));
+    // Same scale as the thumb's centre, which travels the width minus one thumb.
+    stops.push(`rgb(${c.join(",")}) calc(var(--thumb) / 2 + (100% - var(--thumb)) * ${(h / SIMPLE_MAX_H).toFixed(4)})`);
+  }
+  return `linear-gradient(90deg, ${stops.join(", ")})`;
+}
+// Day names under the slider, placed at each midnight.
+function simpleDayMarks(now) {
+  const out = [];
+  const d = new Date(now); d.setHours(24, 0, 0, 0);
+  for (; (d - now) / 3600e3 <= SIMPLE_MAX_H; d.setDate(d.getDate() + 1)) {
+    const pct = (d - now) / 3600e3 / SIMPLE_MAX_H * 100;
+    out.push(`<span class="sm-day" style="left:${pct.toFixed(2)}%">${esc(d.toLocaleDateString(I18N.locale, { weekday: "short" }))}</span>`);
+  }
+  return out.join("");
 }
 function simpleCard() {
   return `<div class="panel simple-card">
@@ -32,7 +60,8 @@ function simpleResultHtml(p) {
 }
 function openSimpleMode() {
   const saved = LS.get("simple", {});
-  const sm = { goal: saved.goal === "space" ? "space" : "quality", hours: saved.hours > 0 ? saved.hours : 8, plan: null, seq: 0 };
+  const sm = { goal: saved.goal === "space" ? "space" : "quality", hours: Math.min(SIMPLE_MAX_H, Math.max(1, Math.round(saved.hours) || 8)), plan: null, seq: 0 };
+  const now = new Date();
   const dlg = document.createElement("dialog");
   dlg.className = "ask simple";
   const goalBtn = (g, title, hint) => `<button type="button" data-goal="${g}"><strong>${title}</strong><small>${hint}</small></button>`;
@@ -42,10 +71,10 @@ function openSimpleMode() {
       ${goalBtn("quality", t("Qualité"), t("image quasi identique"))}
       ${goalBtn("space", t("Espace gagné"), t("fichiers plus petits"))}
     </div>
-    <div class="sm-label">${t("Temps d'encodage")}</div>
-    <div class="sm-choices">
-      ${SIMPLE_BUDGETS.map(h => `<button type="button" data-hours="${h}">${simpleBudgetLabel(h)}</button>`).join("")}
-      <label class="sm-other"><input type="number" inputmode="numeric" id="sm-hours" min="1" max="2000" step="1" aria-label="${t("Autre durée en heures")}" placeholder="${t("Autre")}"><span>h</span></label>
+    <div class="sm-label">${t("Temps d'encodage")} <strong id="sm-dur"></strong></div>
+    <div class="sm-slider">
+      <input type="range" id="sm-hours" min="0" max="${SIMPLE_MAX_H}" step="1" value="${sm.hours}" aria-label="${t("Temps d'encodage")}" style="background:${simpleSkyGradient(now)}">
+      <div class="sm-days"><span class="sm-day now" style="left:0">${t("maintenant")}</span>${simpleDayMarks(now)}</div>
     </div>
     <div class="sm-result" id="sm-result" aria-live="polite"></div>
     <div class="ask-btns">
@@ -55,12 +84,13 @@ function openSimpleMode() {
     </div>`;
   document.body.appendChild(dlg);
   const result = dlg.querySelector("#sm-result");
-  const other = dlg.querySelector("#sm-hours");
+  const slider = dlg.querySelector("#sm-hours");
+  const durEl = dlg.querySelector("#sm-dur");
   const setBusy = (on) => dlg.querySelectorAll("#sm-go, #sm-add").forEach(b => { b.disabled = on || !(sm.plan && sm.plan.count); });
   const paint = () => {
     dlg.querySelectorAll("[data-goal]").forEach(b => b.classList.toggle("on", b.dataset.goal === sm.goal));
-    dlg.querySelectorAll("[data-hours]").forEach(b => b.classList.toggle("on", +b.dataset.hours === sm.hours));
-    if (!SIMPLE_BUDGETS.includes(sm.hours)) other.value = sm.hours; else if (document.activeElement !== other) other.value = "";
+    durEl.textContent = t("{dur} · jusqu'à {time}", { dur: simpleDurLabel(sm.hours), time: fmtAt(sm.hours * 3600) });
+    slider.setAttribute("aria-valuetext", durEl.textContent);
   };
   const refresh = async () => {
     paint();
@@ -92,22 +122,25 @@ function openSimpleMode() {
       fetchJobs(); reloadLibrary();
     } catch (e) { toast(e.message, true); setBusy(false); }
   };
-  let typing;
-  other.addEventListener("input", () => {
-    clearTimeout(typing);
-    const h = Math.round(+other.value);
-    if (h >= 1 && h <= 2000) typing = setTimeout(() => { sm.hours = h; refresh(); }, 400);
+  // Dragging: the label follows at once, the plan is computed when it settles.
+  let settle;
+  slider.addEventListener("input", () => {
+    if (+slider.value < 1) slider.value = 1;
+    sm.hours = +slider.value;
+    paint();
+    sm.seq++; sm.plan = null; setBusy(true);
+    clearTimeout(settle);
+    settle = setTimeout(refresh, 250);
   });
   dlg.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) { if (e.target === dlg) dlg.close(); return; }
     if (b.dataset.goal) { sm.goal = b.dataset.goal; refresh(); }
-    else if (b.dataset.hours) { sm.hours = +b.dataset.hours; other.value = ""; refresh(); }
     else if (b.id === "sm-go") submit(true);
     else if (b.id === "sm-add") submit(false);
     else if (b.dataset.i === "-1") dlg.close();
   });
-  dlg.addEventListener("close", () => { sm.seq++; dlg.remove(); });
+  dlg.addEventListener("close", () => { sm.seq++; clearTimeout(settle); dlg.remove(); });
   dlg.showModal();
   refresh();
 }

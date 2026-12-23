@@ -46,7 +46,7 @@ safely.
   analysis** (useful on a NAS).
 - **Simple mode** (button on the Scan, Movies and Series pages): one goal,
   **Quality** (Light profile) or **Space saved** (Compact profile), and an
-  encode time (2 h, 8 h, 24 h, 3 days or your own). The app takes movies and
+  encode time, set with a slider that goes up to 3 days and shows the coming days and nights and the end time. The app takes movies and
   episodes by decreasing **yield** (estimated saving ÷ estimated encode time)
   until that time is full, current queue included, and shows the total before
   adding anything.

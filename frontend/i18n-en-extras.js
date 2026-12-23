@@ -3,9 +3,12 @@
 i18nRegister("en", {
   // simple mode
   "Mode simple": "Simple mode",
-  "Cette nuit · 8 h": "Tonight · 8 h",
-  "{n} jours": "{n} days",
   "{n} h": "{n} h",
+  "{d} j {h} h": "{d} d {h} h",
+  "{n} jour": "{n} day",
+  "{n} jours": "{n} days",
+  "maintenant": "now",
+  "{dur} · jusqu'à {time}": "{dur} · until {time}",
   "Choisis qualité ou espace et un temps : l'app prend les fichiers qui libèrent le plus de place.": "Pick quality or space and a duration: the app takes the files that free the most space.",
   "Rien à traiter pour l'instant.": "Nothing to do for now.",
   "La file en cours occupe déjà tout ce temps.": "The current queue already fills that time.",
@@ -25,8 +28,6 @@ i18nRegister("en", {
   "Espace gagné": "Space saved",
   "fichiers plus petits": "smaller files",
   "Temps d'encodage": "Encode time",
-  "Autre durée en heures": "Other duration in hours",
-  "Autre": "Other",
   "Ajouter et lancer": "Add and start",
   "Ajouter à la file": "Add to queue",
   "Annuler": "Cancel",

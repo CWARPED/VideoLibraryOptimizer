@@ -59,7 +59,7 @@ les réencoder en **léger mais qualitatif** (4K/HD *light*) en toute sécurité
   après traitement (re-probe + re-score) pour refléter le nouveau débit.
 - **Mode simple** (bouton sur les pages Scan, Films et Séries) : un objectif —
   **Qualité** (profil Light) ou **Espace gagné** (profil Compact) — et un temps
-  d'encodage (2 h, 8 h, 24 h, 3 jours ou autre). L'app choisit films et épisodes
+  d'encodage, réglé avec un curseur qui va jusqu'à 3 jours et montre les jours, les nuits et l'heure de fin. L'app choisit films et épisodes
   par **rendement** décroissant (gain estimé ÷ temps d'encodage estimé) jusqu'à
   remplir ce temps, file en cours comprise, et affiche le total avant d'ajouter.
 - **Films** : table triable (rendement / gain / surdébit / taille / temps),
