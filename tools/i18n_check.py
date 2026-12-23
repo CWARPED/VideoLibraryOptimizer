@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Check the English UI dictionary against the strings used in the frontend.
 
 Lists the t()/tn()/plural() string literals that have no English entry, the
@@ -23,7 +22,7 @@ _T = re.compile(r'\bt\(\s*' + _STR)
 _TN = re.compile(r'\btn\(\s*[^,]+,\s*' + _STR + r'\s*,\s*' + _STR)
 _PLURAL = re.compile(r'\bplural\(\s*[^,]+,\s*' + _STR + r'(?:\s*,\s*' + _STR + r')?')
 _ATTR = re.compile(r'data-i18n(?:-title|-aria|-placeholder)?=' + _STR)
-_ENTRY = re.compile(r'^\s*' + _STR + r'\s*:\s*' + _STR + r'\s*,?\s*$', re.M)
+_ENTRY = re.compile(r'^\s*' + _STR + r'\s*:\s*' + _STR + r'\s*,?\s*$', re.MULTILINE)
 _PH = re.compile(r'\{(\w+)\}')
 
 
