@@ -705,8 +705,12 @@ async def test_stop_one_encode_then_retry_or_cancel(tmp_path, db):
     await _wait_state(jobs_repo, b, JobState.STOPPED)
     assert not mgr.is_stopped()  # only these jobs stopped, not the queue
 
+    # The worker task of a stopped job may not be unregistered yet (it is on
+    # the next loop turn): a cancel arriving in between must not be lost.
+    mgr._encoding[b] = asyncio.get_running_loop().create_future()
     mgr.cancel(b)
     assert jobs_repo.get(b).state is JobState.CANCELLED
+    mgr._encoding.pop(b, None)
 
     mgr._runner = FakeRunner()
     mgr.retry(a)

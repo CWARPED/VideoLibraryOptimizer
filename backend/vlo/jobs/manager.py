@@ -618,7 +618,12 @@ class JobManager:
             return
         # A job with a running copy / encode / validation task: signal its cancel
         # event and let the worker abort and finalise CANCELLED.
-        if job_id in self._copying or job_id in self._encoding or job_id in self._validating:
+        # (Not when the worker has already put the job back at rest - STOPPED or
+        # QUEUED - and is merely not unregistered yet: it will not look at the
+        # event again, the cancel would be lost.)
+        at_rest = job.state in (JobState.STOPPED, JobState.QUEUED)
+        in_pool = job_id in self._copying or job_id in self._encoding or job_id in self._validating
+        if in_pool and not at_rest:
             ev = self._cancel_events.get(job_id)
             if ev is not None:
                 # If suspended, resume first so the worker can observe the cancel

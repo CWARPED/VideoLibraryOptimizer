@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -104,7 +105,11 @@ def test_subs_as_webvtt(setup):
     c, _, jid = setup
     r = c.get(f"/api/jobs/{jid}/preview/subs", params={"sub": 0, "start": 0.5})
     assert r.status_code == 200
-    assert r.text.startswith("WEBVTT") and "Bonjour" in r.text and "00:00.500 -->" in r.text
+    assert r.text.startswith("WEBVTT") and "Bonjour" in r.text
+    # The cue starts at 1.0 s, so 0.5 s after the seek point. Older ffmpeg
+    # builds shift it by the audio priming delay (23 ms): not visible.
+    m = re.search(r"00:00\.(\d{3}) -->", r.text)
+    assert m and abs(int(m.group(1)) - 500) <= 50
 
 
 @requires_ffmpeg
