@@ -1,0 +1,19 @@
+# VideoLibraryOptimizer — exemple docker compose
+#   docker compose up -d   puis ouvrir http://<adresse-du-serveur>:8077
+services:
+  vlo:
+    image: cwarp/videolibraryoptimizer:latest   # ou ghcr.io/cwarped/videolibraryoptimizer:latest
+    container_name: vlo
+    restart: unless-stopped
+    ports:
+      - "8077:8077"
+    environment:
+      PUID: "1000"        # propriétaire des fichiers remplacés (id -u)
+      PGID: "1000"        # (id -g)
+      TZ: Europe/Paris
+    volumes:
+      - ./config:/config            # base de données (à conserver)
+      - ./work:/work                # fichiers temporaires d'encodage (disque rapide, ~2x le plus gros film)
+      - /chemin/vers/Films:/media/Films
+      - /chemin/vers/Series:/media/Series
+    stop_grace_period: 30s

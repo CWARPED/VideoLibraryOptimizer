@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg-full -y --no-progress
+      - run: python -m pip install -e ".[dev]"
+      - run: ruff check backend tests
+      - run: python -m pytest -q
+
+  package:
+    name: Paquet Python + image Docker (sans publier)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist + wheel
+        run: |
+          python -m pip install build twine
+          python -m build
+          twine check dist/*
+      - name: Le wheel contient l'interface web
+        run: unzip -l dist/*.whl | grep -q "vlo/webui/index.html"
+      - name: Build de l'image Docker
+        run: docker build -t vlo-ci .
+      - name: L'image démarre et répond
+        run: |
+          docker run -d --name vlo -p 8077:8077 vlo-ci
+          for _ in $(seq 30); do curl -fs localhost:8077/api/health && exit 0; sleep 1; done
+          docker logs vlo; exit 1

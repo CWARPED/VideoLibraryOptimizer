@@ -3,202 +3,340 @@
 ![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-Scanne une bibliothèque vidéo (films + séries), repère les fichiers **trop lourds
-pour leur résolution/durée**, les classe par priorité de réencodage, et permet de
-les réencoder en **léger mais qualitatif** (4K/HD *light*) en toute sécurité.
+**English** · [Français](README.fr.md)
 
-- **Résolution conservée**, **toutes les pistes audio conservées** (copie
-  bit-perfect, **jamais** de ré-encodage audio), **tous les sous-titres
-  conservés**, chapitres/métadonnées préservés, sortie **MKV**.
-- Codec au choix : **HEVC x265** ou **SVT-AV1**, en **10-bit** (défaut) ou **8-bit**
-  (meilleure compatibilité de lecture), réglable **par job**.
-- Profils de qualité **CRF** prédéfinis, classés **du plus qualitatif au plus
-  compressé** : **Archive → Light → Balanced → Compact → Mini → Extreme** (tous
-  modifiables).
-- **Carte de la bibliothèque** façon *WinDirStat* : treemap où l'aire = la taille du
-  fichier et la couleur = le score de priorité, avec aperçu du gain estimé.
-- **Détection animation/anime** (TMDB + repli mots-clés) avec cible bits/pixel
-  dédiée — un anime est jugé « bien encodé » selon des critères d'animation.
-- Sélection explicite de films, de **saisons entières** ou d'**épisodes à l'unité**.
-- **Encodages en parallèle** (réglable) pour exploiter les CPU multi-cœurs.
-- Workflow sûr : le fichier (souvent sur NAS) est **copié en local**, réencodé,
-  **validé** (durée, pistes, lisibilité, gain), puis — après **confirmation
-  manuelle** — remis dans son dossier d'origine (remplacement atomique).
-- **Suivi des fichiers déjà traités** : un fichier réencodé n'est plus reproposé
-  et le **gain de place total cumulé** est affiché dans la barre de menu.
+Scans a video library (movies and series), spots the files that are **too heavy
+for their resolution and length**, ranks them by how much disk space they free
+per hour of encoding, and re-encodes them **smaller with no visible loss**,
+safely.
 
-> Interface web locale, mono-utilisateur, pensée pour tourner sur la machine qui
-> encode (testé sur Ryzen 9 9950X3D).
+- **Resolution kept**, **every audio track kept** (bit-perfect copy, audio is
+  **never** re-encoded), **every subtitle kept**, chapters and metadata
+  preserved, **MKV** output.
+- Codec of your choice: **HEVC x265** or **SVT-AV1**, **10-bit** (default) or
+  **8-bit** (plays on more devices), set **per job**.
+- Preset **CRF** quality profiles, from best quality to smallest file:
+  **Archive → Light → Balanced → Compact → Mini → Extreme** (all editable).
+- **Simple mode**: pick **quality or space saved** and a **duration**
+  ("tonight · 8 h"); the app picks the files that free the most space per hour
+  of encoding.
+- **Automation**: time window, pause while the PC is in use, automatic
+  confirmation, notifications, and Plex / Jellyfin / Sonarr / Radarr told after
+  each replacement.
+- **Library map** in the style of *WinDirStat*: a treemap where area = file size
+  and colour = priority score, with the estimated saving drawn in each tile.
+- **Animation / anime detection** (TMDB, with a keyword fallback) and a dedicated
+  bits-per-pixel target: an anime is judged "well encoded" by animation standards.
+- Explicit selection of movies, **whole seasons** or **single episodes**.
+- **Parallel encodes** (adjustable) to use many-core CPUs.
+- Safe workflow: the file (often on a NAS) is **copied locally**, re-encoded,
+  **validated** (duration, tracks, readability, saving), then, after **your
+  confirmation**, put back in its folder (atomic replacement). The original
+  goes to a **trash** and can be restored.
+- Interface in **English and French**, usable from a phone.
 
-## Fonctionnalités
+> Local, single-user web interface, meant to run on the machine that encodes.
+> Works on **Windows** and **Linux**.
 
-- **Scan récursif** d'un chemin (chemins NAS UNC `\\serveur\partage` supportés),
-  avec cache (un fichier inchangé n'est pas ré-analysé). **Plusieurs dossiers en
-  parallèle** (une carte de progression par scan), **analyse ffprobe multi-thread**
-  (nombre de workers réglable — utile sur NAS), et **nettoyage du cache limité au
-  dossier scanné** (scanner un dossier ne vide plus le cache des autres).
-- **Carte de la bibliothèque** (*WinDirStat*) : treemap imbriquée par dossiers, un
-  pavé par fichier (**aire = taille**, **couleur = score**, **gain estimé** dessiné
-  dans le pavé) ; **zoom** molette + **drill-down** par dossier, **panneau de
-  détails** repliable, et **filtres** cochables par **scan** et par **catégorie**
-  (candidat / déjà efficace / exclu / réencodé).
-- **Score de priorité composite** : surdébit (bits/pixel réel vs cible par
-  résolution **et par type de contenu**) + gain d'espace estimé, recalculé à la
-  volée selon le codec/profil choisi. Le cache d'un fichier est **rafraîchi**
-  après traitement (re-probe + re-score) pour refléter le nouveau débit.
-- **Films** : table triable (surdébit / gain / score), responsive, multi-sélection,
-  gain affiché en barre.
-- **Séries** : liste triée par gain ; détail par saison avec sélection
-  d'épisodes à l'unité, « tout cocher » par saison, et **« Sélectionner les
-  candidats »** en un clic.
-- **Type de contenu** : badge **Film / Animation / Anime** par fichier,
-  corrigeable d'un clic (verrouillé contre le re-scan).
-- **Encodages parallèles** : plusieurs jobs simultanés (nombre réglable), chacun
-  annulable, **mis en pause / repris** individuellement ; **préchargement** des
-  fichiers suivants en local pendant que l'encodage en cours tourne.
-- **File d'attente** : progression temps réel (WebSocket), **validation manuelle
-  non bloquante** avant remplacement — avec **« Tout valider »** et **validation par
-  saison** —, **épisodes regroupés par série/saison sous un en-tête repliable**,
-  **pause / reprise / arrêt globaux**, nettoyage (global + par job), reprise après
-  crash.
-- **Déjà traité** : les fichiers réencodés par l'app sont marqués, exclus des
-  candidats et regroupés à part ; **compteur de gain total** dans la barre de menu.
-- **Nom de sortie** : tag optionnel ajouté au nom de fichier et réécriture
-  optionnelle des tokens de codec (x264→x265…). Métadonnées de débit vidéo
-  corrigées automatiquement à chaque encode.
-- **Logs** intégrés (avec stderr ffmpeg complet en cas d'échec).
-- **Vidage manuel du cache** films / séries depuis leurs pages respectives (les
-  fichiers sur le disque ne sont jamais touchés ; un nouveau scan régénère le cache).
-- **Réglages** : clé TMDB, mots-clés de repli, tables bits/pixel
-  (live action + animation), profils CRF, encodages simultanés, **analyses de scan
-  simultanées**, tag/réécriture du nom, dossier de travail
-  local, pondérations.
+## Features
 
-## Prérequis
+- **Recursive scan** of a path (NAS: UNC path `\\server\share` on Windows, a
+  mounted folder, SMB/NFS, on Linux) with a cache (an unchanged file is not
+  analysed again). **Several folders in parallel**, **multi-threaded ffprobe
+  analysis** (useful on a NAS).
+- **Simple mode** (button on the Scan, Movies and Series pages): one goal,
+  **Quality** (Light profile) or **Space saved** (Compact profile), and an
+  encode time, set with a slider that goes up to 3 days and shows the coming days and nights and the end time. The app takes movies and
+  episodes by decreasing **yield** (estimated saving ÷ estimated encode time)
+  until that time is full, current queue included, and shows the total before
+  adding anything.
+- **Movies**: sortable table (yield / saving / overhead / size / time),
+  responsive, multi-selection.
+- **Series**: list sorted by yield; per-season detail with single-episode
+  selection, "check all" per season, several whole series at once.
+- **Time estimates** per file and per batch, measured on your own previous
+  encodes (pauses excluded).
+- **Library map**: nested treemap by folder, zoom and drill-down, details panel,
+  filters by scan and by category (candidate / already efficient / excluded /
+  re-encoded).
+- **Priority score**: overhead (real bits per pixel vs the target for that
+  resolution **and content type**) + estimated saving, recomputed on the fly for
+  the chosen codec and profile.
+- **Content type**: **Movie / Animation / Anime** badge per file, fixed in one
+  click (and locked against re-scans).
+- **Queue**: live progress (WebSocket), **pause / resume / stop** globally or per
+  job, files prefetched locally while the current encode runs, episodes grouped
+  by series and season, retry after a stop / cancel / failure, recovery after a
+  crash. Adding files never starts an encode: **you** start the queue.
+- **Before/after preview** of an encode before you confirm it.
+- **Automation** (Settings):
+  - **time window**: the queue only encodes between two times (e.g. 23:00 → 07:00);
+  - **pause while the PC is in use**: encodes are frozen as soon as other
+    programs load the CPU or the graphics card (a game, video editing…), then
+    resume by themselves; adjustable sensitivity. The graphics-card load is read
+    on Linux (AMD, NVIDIA) and on Windows with an NVIDIA card; elsewhere only
+    the CPU load counts;
+  - **automatic confirmation**: a successful encode replaces the original
+    without waiting (only with a trash, so the original can still be restored);
+  - "**Start now**" overrides the time window or the pause until the queue stops.
+- **Plex, Jellyfin/Emby, Sonarr, Radarr**: after a replacement they are told to
+  re-read the file (new size, new codec, new name). No path mapping to set up: a
+  library folder is recognised by its name, even when mounted elsewhere (NAS,
+  container). The replacements of one season make a single refresh.
+- **Notifications** through ntfy, Discord or Telegram: queue finished (files
+  encoded, space saved, failures, files to confirm) and failed encode. A "Test"
+  button for each service.
+- **Risk-free replacement**: the re-encoded file is first copied next to the
+  original, then **read back and compared byte for byte** (BLAKE2 fingerprint);
+  the app checks that **the original has not changed since the encode** (e.g.
+  replaced by Radarr/Sonarr); the original then goes to a **trash**
+  (`.vlo-corbeille` at the root of the scanned folder, 14 days by default) and
+  can be **restored** in one click from the queue. A hard stop during a
+  replacement is repaired at the next start.
+- **Already processed**: files re-encoded by the app are marked, no longer
+  proposed, and the **total space saved** is shown in the top bar.
+- **Output name**: optional tag added to the file name and optional rewrite of
+  codec tokens (x264 → x265…).
+- **Protected access**: from another device (a phone…) a password is asked; the
+  PC itself never needs one.
+- **Autostart** with the PC and **automatic restart** if the server crashes or
+  stops answering (built-in supervisor, Windows and Linux).
+- **Logs** in the app (with the full ffmpeg stderr on failure).
+
+## Requirements
 
 - **Python ≥ 3.11**
-- **ffmpeg / ffprobe** compilés avec `libx265` **et** `libsvtav1`, accessibles via
-  le `PATH` (ou configurés via `VLO_FFMPEG_PATH` / `VLO_FFPROBE_PATH`).
-  Vérifier : `ffmpeg -hide_banner -encoders | findstr "libx265 libsvtav1"`
-  (builds [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) « full » ou
-  [BtbN](https://github.com/BtbN/FFmpeg-Builds) sur Windows).
-- **Optionnel** : une clé API **TMDB** gratuite ([themoviedb.org](https://www.themoviedb.org/))
-  pour la détection automatique animation/anime.
+- **ffmpeg / ffprobe** built with `libx265` **and** `libsvtav1`, on the `PATH`
+  (or set with `VLO_FFMPEG_PATH` / `VLO_FFPROBE_PATH`).
+  Check: `ffmpeg -hide_banner -encoders | findstr "libx265 libsvtav1"` (Windows)
+  or `| grep -E "libx265|libsvtav1"` (Linux).
+  - Windows: [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) "full" builds or
+    [BtbN](https://github.com/BtbN/FFmpeg-Builds).
+  - Linux: the distribution's `ffmpeg` package (Fedora: RPM Fusion; most
+    distributions ship it with x265 and SVT-AV1).
+- **Optional**: a free **TMDB** API key ([themoviedb.org](https://www.themoviedb.org/))
+  for automatic animation/anime detection.
 
-## Installation & lancement
+The Windows installer and the Docker image need none of this: Python and ffmpeg
+come with them.
 
-### Le plus simple (Windows)
+## Install & run
 
-Double-clic sur **`start.bat`** : il crée l'environnement Python au premier
-lancement, installe les dépendances, démarre le serveur et ouvre le navigateur.
+On first launch an **assistant** walks through the basics (password, ffmpeg,
+TMDB key, first scan).
 
-### Manuel
+### Windows
 
-```powershell
+Download **`VideoLibraryOptimizer-setup.exe`** from the
+[latest release](https://github.com/CWARPED/VideoLibraryOptimizer/releases/latest)
+and run it: Start-menu shortcut, optional start with Windows, clean uninstall.
+No administrator rights, Python is included, ffmpeg is downloaded by the
+assistant.
+
+> Windows shows "Windows protected your PC" (the installer is not signed):
+> **More info → Run anyway**.
+
+Without installing: the **`VideoLibraryOptimizer-portable.zip`** on the same
+page (extract, double-click `start.bat`).
+
+### Docker (NAS, server)
+
+```bash
+docker run -d --name vlo --restart unless-stopped -p 8077:8077 \
+  -e PUID=1000 -e PGID=1000 \
+  -v /path/config:/config -v /path/work:/work \
+  -v /path/to/Movies:/media/Movies \
+  ghcr.io/cwarped/videolibraryoptimizer:latest
+```
+
+Then open `http://<server-address>:8077`: the first device chooses the password,
+and the library is under `/media/...`. The image (amd64 and arm64) contains
+Python and a full ffmpeg (x265 + SVT-AV1). `PUID`/`PGID` = owner given to the
+replaced files (`id -u` / `id -g`). `/work` receives the temporary files: a fast
+disk, with room for twice your biggest movie. `docker compose` example:
+[`packaging/docker/docker-compose.yml`](packaging/docker/docker-compose.yml).
+
+### Linux with pipx
+
+```bash
+pipx install videolibraryoptimizer     # needs Python 3.11+ and ffmpeg (x265 + SVT-AV1)
+vlo --open-browser                     # http://127.0.0.1:8077
+```
+
+Data goes to `~/.local/share/videolibraryoptimizer`. Autostart (systemd user
+service):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/CWARPED/VideoLibraryOptimizer/main/packaging/linux/install-service.sh | bash
+```
+
+### From the sources
+
+`start.bat` (Windows) or `./start.sh` (Linux): creates the Python environment on
+first launch, installs the dependencies, starts the server and opens the browser.
+
+By hand:
+
+```bash
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m uvicorn vlo.main:app --host 127.0.0.1 --port 8077
-# puis ouvrir http://127.0.0.1:8077
+.venv/bin/python -m pip install -e ".[dev]"        # Windows: .\.venv\Scripts\python.exe
+.venv/bin/python -m vlo.main --open-browser         # http://127.0.0.1:8077
 ```
 
-## Distribution portable (zéro installation)
+The launchers (`start.bat`, `start.sh`, portable bundle) only prepare the
+environment: the start-up itself (ffmpeg check, browser, server) is the same
+Python code on every system (`vlo.main:run`).
 
-Pour un utilisateur sans Python ni ffmpeg : un paquet autonome qui s'extrait
-n'importe où et se lance par double-clic.
+### From a phone
 
-**Pour l'utilisateur final** : extraire le zip, double-clic sur **`start.bat`**.
-Au tout premier lancement, ffmpeg est **téléchargé automatiquement** (une seule
-fois, ~80 Mo) ; les lancements suivants sont immédiats. Aucune installation de
-Python n'est requise (un runtime est embarqué). Les mises à jour de ffmpeg se font
-ensuite depuis **Réglages → ffmpeg**.
+The interface adapts to a phone (bottom navigation, lists as cards, touch
+gestures on the map) and can be added to the home screen like an app. By
+default the server only listens on the machine itself (`127.0.0.1`); to reach
+it from a phone on the local network:
 
-**Pour le mainteneur** : générer le paquet (nécessite PowerShell 7) :
+```bash
+VLO_HOST=0.0.0.0 ./start.sh        # then http://<pc-ip>:8077 on the phone
+```
+
+**Password**: the first device that connects (other than the PC) chooses the
+password; after that each device signs in once (90-day session). The PC itself
+never needs it. Change it in **Settings → Access from other devices** or on the
+command line (`python -m vlo.main --set-password`); forgotten password:
+`python -m vlo.main --reset-password`. Do not expose the app on the Internet
+(no built-in HTTPS).
+
+### Autostart
+
+Starts VLO with the PC and restarts it if it crashes or stops answering
+(supervisor `python -m vlo.main --supervise`, same code on Windows and Linux).
+Interrupted encodes go back to the queue, an interrupted replacement is rolled
+back cleanly.
+
+```bash
+packaging/linux/install-service.sh            # Linux (systemd user service)
+#   settings: ~/.config/vlo/vlo.env — logs: journalctl --user -u vlo -f
+#   uninstall: packaging/linux/install-service.sh --remove
+```
 
 ```powershell
-pwsh packaging/build_portable.ps1 -Zip
-# -> dist/VideoLibraryOptimizer-portable.zip
+# Windows (scheduled task at logon, no window); -Lan = access from a phone
+powershell -ExecutionPolicy Bypass -File packaging\windows\install-autostart.ps1 -Lan
 ```
 
-Le script télécharge un CPython « embeddable », y installe les dépendances, copie
-`backend/` + `frontend/` + le launcher, et produit le zip.
+## Usage
 
-## Utilisation
+1. **Scan**: type the root path and start. (Tick **"Re-scan everything"** to
+   re-evaluate files already in the cache, needed after changing the TMDB key
+   or the bits-per-pixel tables.)
+2. The easy way: **Simple mode**, pick quality or space and a duration, then
+   "Add and start".
+   Or by hand: **Movies / Series**, where candidates are sorted by yield (space
+   saved per hour of encoding). Tick the files, seasons or episodes you want,
+   choose the **codec** and the **profile**, "Add".
+3. **Start** the queue (button at the top of every page): nothing encodes before.
+4. **Queue**: follow the progress. Each re-encoded job waits for your
+   **confirmation** (report: saving, tracks, duration…) before the replacement,
+   unless automatic confirmation is on. The original is untouched until then,
+   and stays in the trash afterwards.
 
-1. **Scan** : saisir le chemin racine, lancer. (Coche **« Forcer la ré-analyse »**
-   pour ré-évaluer des fichiers déjà en cache — nécessaire après avoir changé la
-   clé TMDB ou les tables bpp.)
-2. **Films / Séries** : les candidats sont triés par priorité. Coche les fichiers,
-   saisons ou épisodes voulus.
-3. Choisir le **codec** et le **profil**, puis lancer l'encodage.
-4. **File d'attente** : suivre la progression. Chaque job réencodé attend ta
-   **validation** (rapport : gain, pistes, durée…) avant le remplacement.
-   L'original reste intact tant que tu n'as pas validé.
+## How the priority is computed
 
-## Comment la priorité est calculée
+For each file: `real_bpp = video_bitrate / (width × height × fps)`, compared with
+a **bits-per-pixel target** per resolution band (editable table, separate for
+live action and animation). The **overhead** (`real_bpp / target_bpp`) and the
+**estimated saving** are combined into one score (adjustable weights). Files
+that are already efficient (overhead < 1.1) and, by default, **Dolby Vision**
+files are excluded.
 
-Pour chaque fichier : `bpp_réel = débit_vidéo / (largeur × hauteur × fps)`, comparé
-à une **cible bits/pixel** par palier de résolution (table modifiable, distincte
-pour le live action et l'animation). Le **surdébit** (`bpp_réel / bpp_cible`) et le
-**gain d'espace estimé** sont combinés en un score unique (pondérations réglables).
-Les fichiers déjà efficaces (surdébit < 1.1) et, par défaut, les fichiers
-**Dolby Vision** sont exclus.
+Lists are sorted by **yield**: estimated saving divided by the estimated encode
+time of that file on your machine. A short file with a big saving comes before a
+long one with the same saving.
 
-**Détection du type de contenu** : TMDB (genre Animation pour films et séries,
-langue d'origine japonaise → anime). Sans clé, repli sur des **mots-clés** dans le
-chemin (anime, animation, dessin animé, manga…). Toujours corrigeable manuellement.
+**Content type detection**: TMDB (Animation genre for movies and series,
+Japanese original language → anime). Without a key, falls back to **keywords**
+in the path (anime, animation, cartoon, manga…). Always fixable by hand.
 
 ## Architecture
 
 ```
 backend/vlo/
-  config.py            Réglages (env VLO_*)
-  core/                Modèles, enums, erreurs
-  probe/               ffprobe + parsing (bitrate vidéo, HDR/DV, pistes, couleur)
-  scan/                Walk récursif + cache, classifier films/séries
-  metadata/            Client TMDB + détection mots-clés
-  scoring/             Tables bpp (live/anim), estimation, score composite (pur)
-  encode/              Construction args ffmpeg, runner (-progress), validation
-  naming.py            Tag de sortie + réécriture des tokens de codec
-  jobs/                File parallèle, machine à états, copie/remplacement sûr
-  api/                 Endpoints FastAPI + WebSocket
-  ws/                  Broadcaster pub/sub
-  storage/             SQLite (cache scan, jobs, profils, réglages, métadonnées)
-frontend/              UI web (vanilla JS) : Scan / Films / Séries / Carte / File / Logs / Réglages
+  config.py            Settings (VLO_* environment variables)
+  oscompat/            ALL the code specific to Windows / Linux (pause, killing ffmpeg
+                       when the app dies, long paths, CPU temperature, GPU load);
+                       the rest of the code is common to both systems
+  core/                Models, enums, errors
+  probe/               ffprobe + parsing (video bitrate, HDR/DV, tracks, colour)
+  scan/                Recursive walk + cache, movie/series classifier
+  metadata/            TMDB client + keyword detection
+  scoring/             bpp tables (live/animation), estimate, composite score (pure)
+  encode/              ffmpeg arguments, runner (-progress), validation
+  naming.py            Output tag + codec token rewrite
+  jobs/                Parallel queue, state machine, safe copy/replacement,
+                       time estimates, simple mode (planner), time window / PC in use
+  integrations/        Plex, Jellyfin, Sonarr, Radarr, notifications (all optional)
+  api/                 FastAPI endpoints + WebSocket
+  ws/                  Pub/sub broadcaster
+  storage/             SQLite (scan cache, jobs, profiles, settings, metadata)
+frontend/              Web UI (vanilla JS, no build step): Scan / Movies / Series / Map /
+                       Queue / Logs / Settings; responsive (phone < 760 px)
+                       i18n.js + i18n-en*.js: translations (French is the source language)
 ```
 
-## Développement & tests
+## Development & tests
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest                      # tout (unitaires + intégration)
-.\.venv\Scripts\python.exe -m pytest -m "not integration" # sans ffmpeg
-.\.venv\Scripts\ruff.exe check backend tests              # lint
+```bash
+.venv/bin/python -m pytest                       # everything (unit + integration)
+.venv/bin/python -m pytest -m "not integration"  # without ffmpeg
+.venv/bin/ruff check backend tests               # lint
+python tools/i18n_check.py                       # UI strings without a translation
 ```
 
-Les tests d'intégration génèrent de vrais clips via `ffmpeg lavfi` et exercent le
-pipeline complet (encode x265 **et** AV1, validation, remplacement) — y compris
-sous la `SelectorEventLoop` de Windows (mode `--reload`).
+(Windows: `.\.venv\Scripts\python.exe` / `.\.venv\Scripts\ruff.exe`.) Tests
+specific to one system (Windows Job Object, Linux `SIGSTOP`/`PR_SET_PDEATHSIG`)
+are skipped automatically on the other.
 
-## Notes & avertissements
+**Translations**: UI texts are written in French inside `t("…")`; English lives
+in `frontend/i18n-en*.js`. Messages written by the server are translated on
+display (`frontend/i18n-en-server.js`).
 
-- **Encodage logiciel (CPU)** uniquement — x265/AV1 en preset lent, pour la
-  qualité (pas de Quick Sync / NVENC / AMF). Le nombre d'**encodages simultanés**
-  est réglable : un seul encode 1080p exploite mal un CPU 16c/32t, plusieurs en
-  parallèle saturent mieux les cœurs.
-- **AV1 vs lecture / transcodage** : l'AV1 gagne en taille mais est **plus exigeant
-  à lire** — beaucoup d'appareils et de serveurs (ex. NAS à iGPU ancien) **ne
-  décodent pas l'AV1 en matériel**, ce qui fait échouer ou ramer un transcodage
-  côté serveur (Jellyfin/Plex). Pour une bibliothèque susceptible d'être
-  **transcodée côté serveur**, préférer **HEVC x265** (décodage matériel quasi
-  universel) ; le **8-bit** améliore encore la compatibilité de lecture.
-- **HDR10** : métadonnées colorimétriques recopiées. **Dolby Vision** exclu par
-  défaut (un réencode CPU casse souvent la métadonnée DV) — activable dans les
-  réglages.
-- Le remplacement est **direct** après validation (pas de corbeille) ; la
-  confirmation manuelle sert de filet de sécurité. **Utilise l'outil à tes
-  risques** : il modifie/remplace des fichiers de ta bibliothèque.
+**Maintenance rule**: never test `os.name` / `sys.platform` outside
+`vlo/oscompat/`. When a behaviour has to differ, add a function to `oscompat`
+with both implementations side by side.
 
-## Licence
+Integration tests generate real clips with `ffmpeg lavfi` and run the whole
+pipeline (x265 **and** AV1 encode, validation, replacement).
 
-Distribué sous licence **GNU Affero General Public License v3.0 (AGPL-3.0)** —
-voir [`LICENSE`](LICENSE). En particulier, si tu héberges une version modifiée
-accessible sur un réseau, tu dois en proposer le code source.
+**Releases** are built by GitHub Actions (`.github/workflows/release.yml`) when
+a `vX.Y.Z` tag is pushed with the same version in `pyproject.toml`: portable zip
+and Windows installer (Inno Setup, `packaging/windows/installer.iss`) in the
+GitHub release, Docker image on ghcr.io, package on PyPI.
+
+## Notes & warnings
+
+- **Software (CPU) encoding only**: x265/AV1 with slow presets, for quality (no
+  Quick Sync / NVENC / AMF). The number of **simultaneous encodes** is
+  adjustable: a single 1080p encode under-uses a 16-core CPU, several in
+  parallel fill the cores better.
+- **AV1 and playback / transcoding**: AV1 files are smaller but **harder to
+  play**. Many devices and servers (e.g. a NAS with an old iGPU) **cannot decode
+  AV1 in hardware**, which makes server-side transcoding (Jellyfin/Plex) fail or
+  stutter. For a library that may be **transcoded by the server**, prefer
+  **HEVC x265** (hardware decoding nearly everywhere); **8-bit** improves
+  playback compatibility further.
+- **HDR10**: colour metadata is copied over. **Dolby Vision** is excluded by
+  default (a CPU re-encode usually breaks the DV metadata); can be enabled in
+  the settings.
+- **Sonarr / Radarr** are asked to re-read the folder after a replacement. If
+  their quality profile still wants a "better" release, they may download one
+  again, exactly as before the re-encode: adjust the profile's cutoff if needed.
+- After confirmation the original is kept in the **trash** (`.vlo-corbeille`, at
+  the root of the scanned folder, same share → instant move) for the delay set
+  in the settings (0 = deleted at once). Exclude that folder from Jellyfin/Plex
+  if it shows up in the library. **Use the tool at your own risk**: it modifies
+  and replaces files of your library.
+
+## License
+
+Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**, see
+[`LICENSE`](LICENSE). In particular, if you host a modified version reachable
+over a network, you must offer its source code.

@@ -60,6 +60,20 @@ class TmdbClient:
             tmdb_id=first.get("id"),
         )
 
+    def check_key(self) -> bool | None:
+        """True = valid key, False = refused by TMDB, None = TMDB unreachable."""
+        if not self._api_key:
+            return False
+        url = f"{_BASE}/configuration?{urllib.parse.urlencode({'api_key': self._api_key})}"
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                return resp.status == 200
+        except urllib.error.HTTPError as exc:
+            return False if exc.code in (401, 403, 404) else None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return None
+
     def _get_json(self, url: str) -> dict | None:
         try:
             req = urllib.request.Request(url, headers={"Accept": "application/json"})

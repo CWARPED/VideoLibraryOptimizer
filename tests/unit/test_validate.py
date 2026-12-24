@@ -18,7 +18,7 @@ def make_probe(*, duration=3600.0, size=4_000_000_000, n_audio=2, n_subs=1,
     return p
 
 
-from vlo.encode.validate import validate_output  # noqa: E402
+from vlo.encode.validate import validate_output
 
 
 def test_valid_output_passes():

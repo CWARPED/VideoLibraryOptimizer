@@ -86,6 +86,7 @@ async def _audio_end_full(_bin, _path):
 
 def _build(tmp_path: Path, db, runner, *, decode=_decode_ok, audio_end=_audio_end_full, n_subs_out=1):
     settings = Settings(
+        queue_manual_start=False,
         db_path=tmp_path / "x.db",
         work_dir=tmp_path / "work",
         disk_space_margin_bytes=0,
@@ -497,9 +498,12 @@ async def test_cancel_ready_job_cleans_staged_copy(tmp_path, db):
     workdir = Path(jobs_repo.get(ready_id).work_dir)
     assert workdir.exists()
 
+    # Worst case: the copy task has finished but is not unregistered yet.
+    mgr._copying.setdefault(ready_id, asyncio.get_running_loop().create_future())
     mgr.cancel(ready_id)
     assert jobs_repo.get(ready_id).state is JobState.CANCELLED
     assert not workdir.exists()  # staged local copy cleaned up
+    mgr._copying.pop(ready_id, None)
 
     runner.release.set()
     await mgr.stop()
@@ -600,3 +604,167 @@ async def test_cancel_all_stops_queued(tmp_path, db):
     mgr.enqueue(media, Codec.X265, "Light")
     assert mgr.cancel_all() == 2
     assert all(j.state is JobState.CANCELLED for j in jobs_repo.list())
+
+
+@pytest.mark.asyncio
+async def test_stop_after_current_lets_running_finish_and_holds_the_rest(tmp_path, db):
+    """"Arrêter la file": the running encode finishes, nothing new starts, the
+    rest stays queued (not cancelled), and the stop survives a restart."""
+    SettingsRepo(db).set("max_parallel_encodes", 1)
+    runner = GatedRunner()
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, runner)
+    media = [_persist_media(scan_repo, _make_source(tmp_path, name=f"D{i}.mkv")) for i in range(3)]
+    await mgr.start()
+    mgr.enqueue(media, Codec.X265, "Light")
+    first = min(j.id for j in jobs_repo.list())
+    await _wait_state(jobs_repo, first, JobState.ENCODING)
+
+    mgr.stop_after_current()
+    assert mgr.is_stopped() and not mgr.is_paused()
+    runner.release.set()  # the running encode goes on to the end
+    await _wait_state(jobs_repo, first, JobState.AWAITING_CONFIRMATION)
+    await asyncio.sleep(0.2)
+    others = [j for j in jobs_repo.list() if j.id != first]
+    assert all(j.state in (JobState.QUEUED, JobState.READY) for j in others)
+    assert all(j.state is not JobState.CANCELLED for j in others)
+    await mgr.stop()
+
+    mgr2, *_ = _build(tmp_path, db, runner)
+    await mgr2.start()
+    await asyncio.sleep(0.2)
+    assert mgr2.is_stopped()
+    assert all(jobs_repo.get(j.id).state is JobState.QUEUED for j in others)
+    mgr2.resume_all()
+    assert not mgr2.is_stopped()
+    for j in others:
+        await _wait_state(jobs_repo, j.id, JobState.AWAITING_CONFIRMATION)
+    await mgr2.stop()
+
+
+class CancellableRunner:
+    """Runs until its cancel event is set (like a real ffmpeg being killed)."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def run(self, args, *, duration_s, on_progress=None, cancel_event=None, on_spawn=None):
+        self.calls += 1
+        if on_spawn:
+            on_spawn(999999)
+        if on_progress:
+            on_progress(EncodeProgress(progress=0.4, out_time_s=4.0, speed=1.0, eta_s=6.0))
+        while cancel_event is not None and not cancel_event.is_set():
+            await asyncio.sleep(0.01)
+        return EncodeResult(cancelled=True, returncode=-9)
+
+
+@pytest.mark.asyncio
+async def test_stop_now_kills_running_work_and_requeues_it(tmp_path, db):
+    """"Arrêter maintenant": the running encode is lost but the job goes back
+    to the queue (not cancelled); "Relancer" encodes it again from scratch."""
+    SettingsRepo(db).set("max_parallel_encodes", 1)
+    runner = CancellableRunner()
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, runner)
+    media = [_persist_media(scan_repo, _make_source(tmp_path, name=f"N{i}.mkv")) for i in range(2)]
+    await mgr.start()
+    mgr.enqueue(media, Codec.X265, "Light")
+    first = min(j.id for j in jobs_repo.list())
+    await _wait_state(jobs_repo, first, JobState.ENCODING)
+
+    assert mgr.stop_now() >= 1
+    assert mgr.is_stopped()
+    await _wait_state(jobs_repo, first, JobState.QUEUED)
+    job = jobs_repo.get(first)
+    assert job.progress == 0 and not (tmp_path / "work" / f"job_{first}").exists()
+    await asyncio.sleep(0.2)
+    assert all(j.state in (JobState.QUEUED, JobState.READY) for j in jobs_repo.list())
+
+    calls = runner.calls
+    mgr._runner = FakeRunner()  # lets the re-encode finish
+    mgr.resume_all()
+    await _wait_state(jobs_repo, first, JobState.AWAITING_CONFIRMATION)
+    assert calls == 1
+    await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_stop_one_encode_then_retry_or_cancel(tmp_path, db):
+    """Stopping one encode loses its progress but keeps the job (STOPPED):
+    it can then be retried (back to the queue) or cancelled."""
+    SettingsRepo(db).set("max_parallel_encodes", 2)
+    runner = CancellableRunner()
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, runner)
+    media = [_persist_media(scan_repo, _make_source(tmp_path, name=f"S{i}.mkv")) for i in range(2)]
+    await mgr.start()
+    mgr.enqueue(media, Codec.X265, "Light")
+    a, b = sorted(j.id for j in jobs_repo.list())
+    await _wait_state(jobs_repo, a, JobState.ENCODING)
+    await _wait_state(jobs_repo, b, JobState.ENCODING)
+
+    mgr.stop_job(a)
+    await _wait_state(jobs_repo, a, JobState.STOPPED)
+    assert not (tmp_path / "work" / f"job_{a}").exists()
+    mgr.stop_job(b)
+    await _wait_state(jobs_repo, b, JobState.STOPPED)
+    assert not mgr.is_stopped()  # only these jobs stopped, not the queue
+
+    # The worker task of a stopped job may not be unregistered yet (it is on
+    # the next loop turn): a cancel arriving in between must not be lost.
+    mgr._encoding[b] = asyncio.get_running_loop().create_future()
+    mgr.cancel(b)
+    assert jobs_repo.get(b).state is JobState.CANCELLED
+    mgr._encoding.pop(b, None)
+
+    mgr._runner = FakeRunner()
+    mgr.retry(a)
+    await _wait_state(jobs_repo, a, JobState.AWAITING_CONFIRMATION)
+    mgr.retry(b)  # a cancelled job can be retried too
+    await _wait_state(jobs_repo, b, JobState.AWAITING_CONFIRMATION)
+    with pytest.raises(ValueError):
+        mgr.retry(b)  # not stopped/cancelled/failed
+    await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_stopped_job_survives_restart(tmp_path, db):
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, FakeRunner())
+    mf = _persist_media(scan_repo, _make_source(tmp_path))
+    batch = mgr.enqueue([mf], Codec.X265, "Light")
+    jid = jobs_repo.list(batch_id=batch)[0].id
+    mgr.stop_job(jid)  # not started yet: stopped at once
+    assert jobs_repo.get(jid).state is JobState.STOPPED
+    await mgr.start()
+    await asyncio.sleep(0.2)
+    assert jobs_repo.get(jid).state is JobState.STOPPED
+    assert mgr.retry_all() == 1
+    await _wait_state(jobs_repo, jid, JobState.AWAITING_CONFIRMATION)
+    await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_local_library_encodes_in_place_without_copy(tmp_path, db, monkeypatch):
+    """copy_to_work off: ffmpeg reads the original, nothing is copied into work/."""
+    from vlo.jobs import pipeline
+
+    def no_copy(*_a, **_k):
+        raise AssertionError("source must not be copied")
+    monkeypatch.setattr(pipeline, "copy_into", no_copy)
+    src = _make_source(tmp_path)
+    runner = ArgCaptureRunner()
+    mgr, jobs_repo, scan_repo = _build(tmp_path, db, runner)
+    mgr._cfg_repo.set("copy_to_work", False)
+    mf = _persist_media(scan_repo, src)
+    await mgr.start()
+    job_id = jobs_repo.list(batch_id=mgr.enqueue([mf], Codec.X265, "Light"))[0].id
+    job = await _wait_state(jobs_repo, job_id, JobState.AWAITING_CONFIRMATION)
+    assert runner.args[runner.args.index("-i") + 1] == str(src)
+    assert not (Path(job.work_dir) / src.name).exists()
+    assert job.size_src_bytes == 5000 and job.src_mtime_ns
+    await mgr.confirm(job_id)
+    assert jobs_repo.get(job_id).state is JobState.DONE
+    assert src.stat().st_size == 200
+    await mgr.stop()
+
+
+def test_copy_to_work_is_on_by_default():
+    assert Settings().copy_to_work is True

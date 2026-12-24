@@ -47,6 +47,7 @@ async def test_full_pipeline_encode_confirm_replace(tmp_path):
     original_size = src.stat().st_size
 
     settings = Settings(
+        queue_manual_start=False,
         db_path=tmp_path / "vlo.db",
         work_dir=tmp_path / "work",
         disk_space_margin_bytes=0,

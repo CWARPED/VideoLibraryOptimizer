@@ -10,13 +10,18 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from .activity import ActivitySampler
+from .auth import AuthService
 from .config import Settings, get_settings
-from .logbuffer import setup_logging
 from .core.enums import MediaKind
 from .core.errors import ProbeError
 from .core.models import Classification, ProbeResult, ScoreResult
+from .integrations.service import IntegrationService
+from .jobs.manager import JobManager
+from .logbuffer import setup_logging
 from .metadata.keywords import DEFAULT_ANIMATION_KEYWORDS, looks_like_animation
 from .metadata.tmdb import TmdbClient
+from .preview.service import PreviewService
 from .probe.service import ProbeService
 from .scan.classifier import classify, slugify
 from .scan.scanner import ScanProgress, ScanService
@@ -26,7 +31,7 @@ from .storage.repo_jobs import JobsRepo
 from .storage.repo_meta import CachedGenre, MetadataRepo
 from .storage.repo_scan import ScanRepo
 from .storage.repo_settings import SettingsRepo
-from .jobs.manager import JobManager
+from .storage.repo_trash import TrashRepo
 from .ws.broadcaster import Broadcaster
 
 ContentFn = Callable[[str, Classification], tuple[str, bool, str]]
@@ -79,6 +84,16 @@ class AppState:
     broadcaster: Broadcaster
     job_manager: JobManager
     scans: dict[str, ScanSession] = field(default_factory=dict)
+    auth: AuthService | None = None
+    preview: PreviewService = field(default_factory=lambda: PreviewService("ffmpeg", "ffprobe"))
+    integrations: IntegrationService | None = None
+
+    def set_ffmpeg(self, ffmpeg: str, ffprobe: str) -> None:
+        """Use a newly installed ffmpeg/ffprobe without restarting."""
+        self.settings.ffmpeg_path, self.settings.ffprobe_path = ffmpeg, ffprobe
+        self.job_manager._ffmpeg, self.job_manager._ffprobe = ffmpeg, ffprobe
+        self.probe_service._ffprobe = ffprobe
+        self.preview.ffmpeg, self.preview.ffprobe = ffmpeg, ffprobe
 
     # --- scoring config (persisted settings override env defaults) ------
     def scoring_config(self) -> ScoringConfig:
@@ -230,7 +245,7 @@ class AppState:
             # Remember the root so the library map can group files by scan.
             self.scan_repo.record_scan_root(session.root, time.time(), result.total)
             return result
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             session.last_error = str(exc)
             logging.getLogger("vlo.scan").exception("scan %s crashed", session.id)
             raise
@@ -251,7 +266,7 @@ class AppState:
         return hit
 
     # --- post-processing cache refresh ---------------------------------
-    async def refresh_media_file(self, file_id: int) -> None:
+    async def refresh_media_file(self, file_id: int, *, reencoded: bool = True) -> None:
         """Re-probe and re-score a file after it was re-encoded in place.
 
         Without this, the cache keeps the source's old bitrate/score and the
@@ -280,7 +295,8 @@ class AppState:
         mf.score = score
         mf.size_bytes = st.st_size
         mf.mtime = st.st_mtime
-        mf.reencoded_at = time.time()  # mark as processed -> no longer proposed
+        # Mark as processed -> no longer proposed (cleared when the original is restored).
+        mf.reencoded_at = time.time() if reencoded else None
         self.scan_repo.upsert(mf, time.time())
         self.broadcaster.publish({"type": "media_updated", "id": file_id})
         logging.getLogger("vlo.jobs").info(
@@ -298,7 +314,7 @@ def build_app_state(settings: Settings | None = None) -> AppState:
     jobs_repo = JobsRepo(db)
     settings_repo = SettingsRepo(db)
     metadata_repo = MetadataRepo(db)
-    _, ffprobe = settings.resolve_binaries()
+    ffmpeg, ffprobe = settings.resolve_binaries()
     probe_service = ProbeService(ffprobe)
     broadcaster = Broadcaster()
     job_manager = JobManager(
@@ -308,8 +324,9 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         settings_repo=settings_repo,
         broadcaster=broadcaster,
         probe_path=probe_service.probe,
+        trash_repo=TrashRepo(db),
     )
-    return AppState(
+    state = AppState(
         settings=settings,
         db=db,
         scan_repo=scan_repo,
@@ -319,4 +336,31 @@ def build_app_state(settings: Settings | None = None) -> AppState:
         probe_service=probe_service,
         broadcaster=broadcaster,
         job_manager=job_manager,
+        preview=PreviewService(ffmpeg, ffprobe),
+        auth=AuthService(
+            db, settings_repo,
+            trusted_hosts=settings.trusted_hosts, session_days=settings.session_days,
+        ),
     )
+
+    state.integrations = IntegrationService(settings_repo.get)
+
+    async def _after_replace(job) -> None:
+        # Re-probe + re-score the replaced file so it no longer shows up as a
+        # heavy candidate.
+        if job.media_file_id is None:
+            return
+        await state.refresh_media_file(job.media_file_id)
+        # Then tell Plex / Jellyfin / Sonarr / Radarr (if configured).
+        mf = scan_repo.get_by_id(job.media_file_id)
+        if mf is not None and state.integrations is not None:
+            kind = mf.classification.kind if mf.classification else None
+            state.integrations.file_replaced(
+                job.source_path, mf.path,
+                {MediaKind.MOVIE: "movie", MediaKind.EPISODE: "episode"}.get(kind, ""),
+            )
+
+    job_manager.on_replaced = _after_replace
+    job_manager.on_event = state.integrations.notify_soon
+    job_manager.activity_sampler = ActivitySampler().sample
+    return state

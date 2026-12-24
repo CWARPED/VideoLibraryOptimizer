@@ -145,6 +145,14 @@ class ScanRepo:
             )
             self._db.conn.commit()
 
+    def clear_reencoded(self, file_id: int) -> None:
+        """Forget that a file was re-encoded (its original was restored)."""
+        with self._db.lock:
+            self._db.conn.execute(
+                "UPDATE media_file SET reencoded_at = NULL WHERE id = ?", (file_id,)
+            )
+            self._db.conn.commit()
+
     def set_content_type(
         self, file_id: int, content_type: str, *, is_anime: bool = False, source: str = "manual"
     ) -> None:
@@ -157,7 +165,7 @@ class ScanRepo:
             self._db.conn.commit()
 
     def list_movies(
-        self, *, only_candidates: bool = True, limit: int = 500, offset: int = 0
+        self, *, only_candidates: bool = True, limit: int | None = None, offset: int = 0
     ) -> list[MediaFile]:
         clause = "WHERE kind = ?"
         params: list[Any] = [MediaKind.MOVIE.value]
@@ -167,7 +175,7 @@ class ScanRepo:
             rows = self._db.conn.execute(
                 f"SELECT * FROM media_file {clause} "
                 "ORDER BY score DESC LIMIT ? OFFSET ?",
-                (*params, limit, offset),
+                (*params, -1 if limit is None else limit, offset),  # -1 = no limit
             ).fetchall()
         return [self._row_to_media(r) for r in rows]
 
@@ -183,6 +191,8 @@ class ScanRepo:
                        COALESCE(SUM(CASE WHEN excluded_reason IS NULL AND reencoded_at IS NULL
                                 THEN est_gain_bytes ELSE 0 END), 0) AS est_gain_bytes,
                        MAX(score) AS top_score,
+                       SUM(CASE WHEN reencoded_at IS NOT NULL THEN 1 ELSE 0 END) AS n_done,
+                       COALESCE(SUM(size_bytes), 0) AS size_bytes,
                        MAX(CASE WHEN content_type = 'animation' THEN 1 ELSE 0 END) AS is_animation,
                        MAX(is_anime) AS is_anime
                 FROM media_file

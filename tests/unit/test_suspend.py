@@ -1,4 +1,4 @@
-"""Process suspend/resume behaviour (Windows only)."""
+"""Process suspend/resume behaviour (Windows: ntdll, POSIX: SIGSTOP/SIGCONT)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,12 @@ import time
 
 import pytest
 
-from vlo.encode.suspend import resume_process, suspend_process
+from vlo.oscompat import resume_process, suspend_process
 
-pytestmark = pytest.mark.skipif(os.name != "nt", reason="NtSuspend/ResumeProcess is Windows-only")
+windows_only = pytest.mark.skipif(os.name != "nt", reason="NtSuspend/ResumeProcess is Windows-only")
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="reads /proc/<pid>/stat"
+)
 
 # The venv python.exe is a launcher stub that spawns the real interpreter as a
 # child; suspend it and the child keeps running. Use the base interpreter (a real
@@ -44,6 +47,7 @@ def _cpu_ticks(pid: int) -> int:
     return ((kernel.high << 32) | kernel.low) + ((user.high << 32) | user.low)
 
 
+@windows_only
 def test_suspend_freezes_then_resume_continues():
     proc = subprocess.Popen([_EXE, "-c", "while True: pass"])  # CPU-bound
     try:
@@ -61,3 +65,32 @@ def test_suspend_freezes_then_resume_continues():
         assert (t3 - t2) > 1_000_000  # running again -> CPU advances
     finally:
         proc.kill()
+
+
+def _proc_state(pid: int) -> str:
+    """Linux scheduler state letter of ``pid`` (``T`` = stopped)."""
+    with open(f"/proc/{pid}/stat") as f:
+        return f.read().rsplit(")", 1)[1].split()[0]
+
+
+@linux_only
+def test_posix_suspend_stops_then_resume_continues():
+    proc = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    try:
+        time.sleep(0.2)
+        assert suspend_process(proc.pid)
+        time.sleep(0.1)
+        assert _proc_state(proc.pid) == "T"
+        assert resume_process(proc.pid)
+        time.sleep(0.1)
+        assert _proc_state(proc.pid) in ("R", "S")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_suspend_unknown_pid_returns_false():
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    assert suspend_process(dead.pid) is False
+    assert resume_process(dead.pid) is False

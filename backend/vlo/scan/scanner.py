@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from ..config import VIDEO_EXTENSIONS
+from ..config import TRASH_DIRNAME, VIDEO_EXTENSIONS
 from ..core.errors import ProbeError
 from ..core.models import Classification, MediaFile, ProbeResult, ScoreResult
 from ..storage.repo_scan import ScanRepo
@@ -50,10 +50,12 @@ class ScanProgress:
 
 def iter_video_files(root: str) -> Iterator[FileEntry]:
     """Yield every video file under ``root`` (recursive), with size and mtime."""
-    for dirpath, _dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        # Never offer the app's own trash or work files as library content.
+        dirnames[:] = [d for d in dirnames if d != TRASH_DIRNAME]
         for name in filenames:
             ext = os.path.splitext(name)[1].lower()
-            if ext not in VIDEO_EXTENSIONS:
+            if ext not in VIDEO_EXTENSIONS or ".vlo-tmp." in name or name.endswith(".vlo-undo"):
                 continue
             full = os.path.join(dirpath, name)
             try:
@@ -124,7 +126,7 @@ class ScanService:
         if not cancelled():
             try:
                 self._repo.delete_missing(present, root=root)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("delete_missing failed (scan results kept)")
         return progress
 
@@ -145,7 +147,7 @@ class ScanService:
                 outcome = "errors"
                 logger.warning("probe failed for %s: %s", entry.path, exc)
                 self._persist_excluded(entry, f"probe failed: {exc}")
-            except Exception as exc:  # noqa: BLE001 - one bad file must not kill the scan
+            except Exception as exc:
                 outcome = "errors"
                 logger.exception("scan error for %s", entry.path)
                 self._persist_excluded(entry, f"scan error: {type(exc).__name__}: {exc}")

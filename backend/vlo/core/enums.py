@@ -38,12 +38,15 @@ class JobState(str, Enum):
     PAUSED = "PAUSED"  # encode suspended by the user (ffmpeg process frozen)
     VALIDATING = "VALIDATING"
     AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION"
+    CONFIRMED = "CONFIRMED"  # validated by the user, waiting for the send-back worker
     COPYING_BACK = "COPYING_BACK"
     REPLACING = "REPLACING"
     DONE = "DONE"
     REJECTED = "REJECTED"
     CANCELLED = "CANCELLED"
+    STOPPED = "STOPPED"  # stopped by the user, work lost; can be retried or cancelled
     FAILED = "FAILED"
+    RESTORED = "RESTORED"  # replacement undone: the original was put back from the trash
 
     @property
     def is_terminal(self) -> bool:
@@ -52,6 +55,7 @@ class JobState(str, Enum):
             JobState.REJECTED,
             JobState.CANCELLED,
             JobState.FAILED,
+            JobState.RESTORED,
         }
 
     @property

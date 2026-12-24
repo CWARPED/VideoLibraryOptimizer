@@ -101,15 +101,27 @@ class JobsRepo:
             self._db.conn.commit()
             return cur.rowcount
 
-    def reset_interrupted(self) -> int:
-        """On startup, requeue jobs that were mid-flight when the app stopped."""
+    def list_in_states(self, states: list[JobState]) -> list[Job]:
+        placeholders = ", ".join("?" for _ in states)
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                f"SELECT * FROM job WHERE state IN ({placeholders}) ORDER BY id",
+                [s.value for s in states],
+            ).fetchall()
+        return [self._row_to_job(r) for r in rows]
+
+    def reset_interrupted(self, exclude_ids: list[int] | None = None) -> int:
+        """On startup, requeue jobs that were mid-flight when the app stopped
+        (except ``exclude_ids``, resumed by the caller)."""
         active = [s.value for s in JobState if s.is_active_in_worker]
         placeholders = ", ".join("?" for _ in active)
+        excl = list(exclude_ids or [])
+        not_in = f" AND id NOT IN ({', '.join('?' for _ in excl)})" if excl else ""
         with self._db.lock:
             cur = self._db.conn.execute(
                 f"UPDATE job SET state = ?, progress = 0, speed = NULL, eta_s = NULL "
-                f"WHERE state IN ({placeholders})",
-                (JobState.QUEUED.value, *active),
+                f"WHERE state IN ({placeholders}){not_in}",
+                (JobState.QUEUED.value, *active, *excl),
             )
             self._db.conn.commit()
             return cur.rowcount
@@ -133,6 +145,7 @@ class JobsRepo:
             work_dir=row["work_dir"],
             out_path_local=row["out_path_local"],
             size_src_bytes=row["size_src_bytes"],
+            src_mtime_ns=row["src_mtime_ns"],
             size_out_bytes=row["size_out_bytes"],
             gain_bytes=row["gain_bytes"],
             validation_json=row["validation_json"],

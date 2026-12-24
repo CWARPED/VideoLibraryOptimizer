@@ -9,17 +9,16 @@ launch. Without them, the cached default estimate is returned.
 from __future__ import annotations
 
 import os
+import time
 from collections import defaultdict
 
 from fastapi import APIRouter, HTTPException, Query, Request
-
-import time
 
 from ..core.enums import Codec, MediaKind
 from ..core.models import MediaFile
 from ..scoring.score import compute_score
 from .common import get_state
-from .schemas import ContentTypeUpdate, exclusion_category, media_to_dict
+from .schemas import ContentTypeUpdate, PlanRequest, exclusion_category, media_to_dict
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -27,6 +26,45 @@ router = APIRouter(prefix="/api", tags=["library"])
 def _is_candidate(media_dict: dict) -> bool:
     """A file proposed for re-encode: not excluded and not already re-encoded."""
     return media_dict.get("excluded_reason") is None and not media_dict.get("reencoded")
+
+
+def pending_media_ids(state) -> set[int]:
+    """Files that already have a job in progress (queued … awaiting/confirmed)."""
+    return {
+        j.media_file_id for j in state.jobs_repo.list()
+        if j.media_file_id is not None and not j.state.is_terminal
+    }
+
+
+def _annotate_queue(summary: list[dict], state, *, adjust: bool = True) -> None:
+    """Add n_queued per series. With ``adjust``, n_candidates / est_gain_bytes
+    drop the files already queued (\"à traiter\" = still to enqueue)."""
+    queued: dict[str, int] = defaultdict(int)
+    queued_cand: dict[str, int] = defaultdict(int)
+    queued_gain: dict[str, int] = defaultdict(int)
+    for fid in pending_media_ids(state):
+        mf = state.scan_repo.get_by_id(fid)
+        slug = mf.classification.series_slug if mf and mf.classification else None
+        if not slug:
+            continue
+        queued[slug] += 1
+        if mf.reencoded_at is None and (mf.score is None or mf.score.excluded_reason is None):
+            queued_cand[slug] += 1
+            queued_gain[slug] += mf.score.est_gain_bytes if mf.score else 0
+    for s in summary:
+        slug = s["series_slug"]
+        s["n_queued"] = queued.get(slug, 0)
+        if adjust:
+            s["n_candidates"] = max(0, (s.get("n_candidates") or 0) - queued_cand.get(slug, 0))
+            s["est_gain_bytes"] = max(0, (s.get("est_gain_bytes") or 0) - queued_gain.get(slug, 0))
+
+
+def _est_fields(state, media, codec, profile, samples) -> dict:
+    """Encode time of ``media`` on its own ({} without codec/profile)."""
+    if not (codec and profile):
+        return {}
+    secs, approx = state.job_manager.lot_estimate(media, codec, profile, samples)
+    return {"est_s": round(secs), "est_approx": approx}
 
 
 def _parse_codec(value: str | None) -> Codec | None:
@@ -52,7 +90,7 @@ def _rescore(state, media: list[MediaFile], codec: Codec | None, profile: str | 
 async def list_movies(
     request: Request,
     only_candidates: bool = Query(True),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int | None = Query(None, ge=1),  # default: the whole library
     offset: int = Query(0, ge=0),
     codec: str | None = Query(None),
     profile: str | None = Query(None),
@@ -62,18 +100,21 @@ async def list_movies(
 
     if cd and profile:
         # Recompute against the chosen codec/profile, then filter + sort here.
-        movies = state.scan_repo.list_movies(only_candidates=False, limit=5000, offset=0)
+        movies = state.scan_repo.list_movies(only_candidates=False)
         _rescore(state, movies, cd, profile)
         if only_candidates:
             movies = [m for m in movies if m.score and m.score.excluded_reason is None
                       and m.reencoded_at is None]
         movies.sort(key=lambda m: (m.score.score if m.score else 0), reverse=True)
-        movies = movies[offset:offset + limit]
+        movies = movies[offset:None if limit is None else offset + limit]
     else:
         movies = state.scan_repo.list_movies(
             only_candidates=only_candidates, limit=limit, offset=offset
         )
-    return {"movies": [media_to_dict(m) for m in movies]}
+    samples = state.job_manager.samples()
+    return {"movies": [
+        {**media_to_dict(m), **_est_fields(state, [m], cd, profile, samples)} for m in movies
+    ]}
 
 
 def _file_category(d: dict) -> str:
@@ -159,7 +200,9 @@ async def list_series(
     state = get_state(request)
     cd = _parse_codec(codec)
     if not (cd and profile):
-        return {"series": state.scan_repo.list_series_summary()}
+        summary = state.scan_repo.list_series_summary()
+        _annotate_queue(summary, state)
+        return {"series": summary}
 
     # Codec/profile-aware aggregation, computed in Python from all episodes.
     episodes = state.scan_repo.list_all_episodes()
@@ -170,9 +213,12 @@ async def list_series(
         if slug:
             by_slug[slug].append(ep)
 
+    pending = pending_media_ids(state)
+    samples = state.job_manager.samples()
     summary = []
     for slug, eps in by_slug.items():
-        candidates = [e for e in eps if e.score and e.score.excluded_reason is None]
+        candidates = [e for e in eps if e.score and e.score.excluded_reason is None
+                      and e.reencoded_at is None and e.id not in pending]
         title = next((e.classification.series_title for e in eps if e.classification), slug)
         is_animation = any(
             e.classification and e.classification.content_type == "animation" for e in eps
@@ -185,11 +231,44 @@ async def list_series(
             "n_candidates": len(candidates),
             "est_gain_bytes": sum(e.score.est_gain_bytes for e in candidates),
             "top_score": max((e.score.score for e in eps if e.score), default=0),
+            "n_done": sum(1 for e in eps if e.reencoded_at is not None),
+            "size_bytes": sum(e.size_bytes for e in eps),
+            **_est_fields(state, candidates, cd, profile, samples),
             "content_type": "animation" if is_animation else "live_action",
             "is_anime": is_anime,
         })
     summary.sort(key=lambda s: s["est_gain_bytes"], reverse=True)
+    _annotate_queue(summary, state, adjust=False)
     return {"series": summary}
+
+
+# Simple mode: the user picks a goal, the profile follows.
+PLAN_PROFILES = {"quality": "Light", "space": "Compact"}
+
+
+@router.post("/plan")
+async def plan_encodes(req: PlanRequest, request: Request):
+    """Simple mode: the files that free the most space within a time budget
+    (films and episodes together, best yield first). Nothing is queued: the
+    answer's ``file_ids`` go to ``POST /api/jobs/batch``."""
+    state = get_state(request)
+    profile = PLAN_PROFILES[req.goal]
+    media = [*state.scan_repo.list_movies(only_candidates=False),
+             *state.scan_repo.list_all_episodes()]
+    _rescore(state, media, req.codec, profile)
+    pending = pending_media_ids(state)
+    eligible = [m for m in media if m.score and m.score.excluded_reason is None
+                and m.reencoded_at is None and m.id not in pending]
+    try:
+        plan = state.job_manager.plan(eligible, req.codec, profile, req.budget_s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    chosen = plan.pop("media")
+    kinds = [m.classification.kind if m.classification else None for m in chosen]
+    plan["n_movies"] = sum(1 for k in kinds if k is MediaKind.MOVIE)
+    plan["n_episodes"] = sum(1 for k in kinds if k is MediaKind.EPISODE)
+    plan["goal"] = req.goal
+    return plan
 
 
 @router.delete("/movies")
@@ -241,10 +320,18 @@ async def get_series(
         raise HTTPException(status_code=404, detail=f"no series '{slug}'")
     _rescore(state, episodes, _parse_codec(codec), profile)
 
+    pending = pending_media_ids(state)
+    cd, samples = _parse_codec(codec), state.job_manager.samples()
     seasons: dict[int, list] = {}
+    todo: dict[int, list[MediaFile]] = defaultdict(list)  # still to enqueue, per season
     for ep in episodes:
         season = ep.classification.season if ep.classification else None
-        seasons.setdefault(season if season is not None else -1, []).append(media_to_dict(ep))
+        key = season if season is not None else -1
+        d = media_to_dict(ep)
+        d["in_queue"] = ep.id in pending
+        seasons.setdefault(key, []).append(d)
+        if _is_candidate(d) and not d["in_queue"]:
+            todo[key].append(ep)
 
     series_title = next(
         (e.classification.series_title for e in episodes if e.classification), slug
@@ -256,9 +343,16 @@ async def get_series(
             {
                 "season": season if season != -1 else None,
                 "episodes": eps,
-                "n_candidates": sum(1 for e in eps if _is_candidate(e)),
-                "est_gain_bytes": sum(e["est_gain_bytes"] or 0 for e in eps if _is_candidate(e)),
+                # "à traiter": proposed for re-encode and not queued yet.
+                "n_candidates": sum(1 for e in eps if _is_candidate(e) and not e["in_queue"]),
+                "est_gain_bytes": sum(e["est_gain_bytes"] or 0 for e in eps
+                                      if _is_candidate(e) and not e["in_queue"]),
+                "n_queued": sum(1 for e in eps if e["in_queue"]),
+                "n_done": sum(1 for e in eps if e["reencoded"]),
+                "size_bytes": sum(e["size_bytes"] or 0 for e in eps),
+                **_est_fields(state, todo[season], cd, profile, samples),
             }
             for season, eps in sorted(seasons.items())
         ],
+        **_est_fields(state, [m for ms in todo.values() for m in ms], cd, profile, samples),
     }
