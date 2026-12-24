@@ -4,6 +4,10 @@ name: Release
 #   - GitHub Release : zip portable + installateur Windows
 #   - image Docker amd64 + arm64 (ghcr.io, et Docker Hub si les secrets existent)
 #   - paquet PyPI (pipx install videolibraryoptimizer)
+#
+# Release candidate : tag vX.Y.Z-rcN (pyproject : X.Y.ZrcN). Elle sort en
+# « pre-release » GitHub, image Docker étiquetée X.Y.Z-rcN seulement (ni
+# `latest` ni X.Y), et rien sur PyPI (un numéro publié y est définitif).
 on:
   push:
     tags: ["v*"]
@@ -17,16 +21,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
       - id: v
         run: |
           tag="${GITHUB_REF_NAME#v}"
           ver=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          if [ "$tag" != "$ver" ]; then
+          if [ "${tag/-rc/rc}" != "$ver" ]; then
             echo "::error::Le tag v$tag ne correspond pas à la version $ver de pyproject.toml"; exit 1
           fi
+          case "$tag" in *-rc*) pre=true ;; *) pre=false ;; esac
           echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
 
   test:
     name: Tests (${{ matrix.os }})
@@ -71,6 +78,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
           files: |
             dist/VideoLibraryOptimizer-portable.zip
             dist/VideoLibraryOptimizer-setup.exe
@@ -112,7 +120,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ needs.check.outputs.prerelease != 'true' }}
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -126,6 +134,7 @@ jobs:
   pypi:
     name: PyPI
     needs: [check, test]
+    if: needs.check.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
