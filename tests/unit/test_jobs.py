@@ -498,9 +498,12 @@ async def test_cancel_ready_job_cleans_staged_copy(tmp_path, db):
     workdir = Path(jobs_repo.get(ready_id).work_dir)
     assert workdir.exists()
 
+    # Worst case: the copy task has finished but is not unregistered yet.
+    mgr._copying.setdefault(ready_id, asyncio.get_running_loop().create_future())
     mgr.cancel(ready_id)
     assert jobs_repo.get(ready_id).state is JobState.CANCELLED
     assert not workdir.exists()  # staged local copy cleaned up
+    mgr._copying.pop(ready_id, None)
 
     runner.release.set()
     await mgr.stop()

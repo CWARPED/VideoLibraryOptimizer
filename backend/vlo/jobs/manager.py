@@ -573,9 +573,9 @@ class JobManager:
             JobState.QUEUED, JobState.COPYING_IN, JobState.READY, JobState.ENCODING, JobState.PAUSED,
         ):
             raise ValueError("seul un job en attente ou en cours peut être arrêté")
-        if job_id in self._copying or job_id in self._encoding:
+        if self._worker_active(job):
             self._to_stopped.add(job_id)
-            self.cancel(job_id)
+            self._signal_cancel(job)
             return
         self._cancel_events.pop(job_id, None)
         self._cleanup_workdir(job)
@@ -618,27 +618,42 @@ class JobManager:
             return
         # A job with a running copy / encode / validation task: signal its cancel
         # event and let the worker abort and finalise CANCELLED.
-        # (Not when the worker has already put the job back at rest - STOPPED or
-        # QUEUED - and is merely not unregistered yet: it will not look at the
-        # event again, the cancel would be lost.)
-        at_rest = job.state in (JobState.STOPPED, JobState.QUEUED)
-        in_pool = job_id in self._copying or job_id in self._encoding or job_id in self._validating
-        if in_pool and not at_rest:
-            ev = self._cancel_events.get(job_id)
-            if ev is not None:
-                # If suspended, resume first so the worker can observe the cancel
-                # (a frozen ffmpeg emits no progress to react on).
-                if job.state is JobState.PAUSED:
-                    pid = self._pids.get(job_id)
-                    if pid is not None:
-                        resume_process(pid)
-                ev.set()
+        if self._worker_active(job):
+            self._signal_cancel(job)
             return
         # Off-pool jobs (QUEUED / READY / AWAITING_CONFIRMATION): finalise here.
         # READY still holds a staged local copy, so clean its work dir.
         self._cancel_events.pop(job_id, None)
         self._cleanup_workdir(job)
         self._set_state(job_id, JobState.CANCELLED, finished_at=self._now())
+
+    def _worker_active(self, job: Job) -> bool:
+        """True while a copy / encode / validation task is still working on
+        the job and will react to its cancel event.
+
+        A task that has finished stays registered until the next loop turn,
+        with its job already back at rest (STOPPED, QUEUED, or READY once the
+        copy is over): signalling it then would be lost, the caller must act
+        on the job itself.
+        """
+        jid = job.id
+        if not (jid in self._copying or jid in self._encoding or jid in self._validating):
+            return False
+        if job.state in (JobState.STOPPED, JobState.QUEUED):
+            return False
+        return not (job.state is JobState.READY and jid not in self._encoding)
+
+    def _signal_cancel(self, job: Job) -> None:
+        ev = self._cancel_events.get(job.id)  # type: ignore[arg-type]
+        if ev is None:
+            return
+        # If suspended, resume first so the worker can observe the cancel
+        # (a frozen ffmpeg emits no progress to react on).
+        if job.state is JobState.PAUSED:
+            pid = self._pids.get(job.id)  # type: ignore[arg-type]
+            if pid is not None:
+                resume_process(pid)
+        ev.set()
 
     def pause(self, job_id: int) -> None:
         """Suspend a running encode (freezes the ffmpeg process)."""
@@ -712,11 +727,15 @@ class JobManager:
         already complete. Returns how many were interrupted.
         """
         self.stop_after_current()
-        ids = [*self._copying.keys(), *self._encoding.keys()]
-        for jid in ids:
+        n = 0
+        for jid in [*self._copying.keys(), *self._encoding.keys()]:
+            job = self._jobs.get(jid)
+            if job is None or job.state.is_terminal or not self._worker_active(job):
+                continue  # already at rest (e.g. just staged): nothing to kill
             self._requeue.add(jid)
-            self.cancel(jid)
-        return len(ids)
+            self._signal_cancel(job)
+            n += 1
+        return n
 
     def resume_all(self) -> int:
         """Lift the queue pause: resume suspended encodes and let work start again.
