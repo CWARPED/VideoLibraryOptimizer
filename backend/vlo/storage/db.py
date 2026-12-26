@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import ClassVar
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -240,6 +240,8 @@ class Database:
         ("job", "eight_bit", "INTEGER NOT NULL DEFAULT 0"),
         ("job", "src_mtime_ns", "INTEGER"),
         ("encode_stat", "src_bpp", "REAL NOT NULL DEFAULT 0"),
+        # Set by the user (or after an encode that saved nothing): kept across scans.
+        ("media_file", "user_excluded", "TEXT"),
     ]
 
     def _migrate(self) -> None:
@@ -287,6 +289,16 @@ class Database:
         # a sample is matched to its job through the amount of picture encoded.
         if old_version < 7:
             self._backfill_sample_bpp()
+
+        # v8: a file whose encode came out bigger than the original is no
+        # longer proposed (it was queued again by the simple mode).
+        if old_version < 8:
+            self._conn.execute(
+                "UPDATE media_file SET user_excluded = 'no_gain' "
+                "WHERE reencoded_at IS NULL AND user_excluded IS NULL AND id IN ("
+                " SELECT media_file_id FROM job WHERE state = 'FAILED'"
+                " AND error_message LIKE 'validation failed:%size_gain%')"
+            )
 
     def _backfill_sample_bpp(self) -> None:
         from ..jobs.estimate import source_bpp, work_units

@@ -153,6 +153,24 @@ class ScanRepo:
             )
             self._db.conn.commit()
 
+    def user_excluded_ids(self) -> set[int]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT id FROM media_file WHERE user_excluded IS NOT NULL").fetchall()
+        return {r["id"] for r in rows}
+
+    def set_user_excluded(self, file_ids: list[int], code: str | None) -> int:
+        """Exclude (``code`` = "manual" / "no_gain") or re-include (None) files."""
+        if not file_ids:
+            return 0
+        with self._db.lock:
+            cur = self._db.conn.executemany(
+                "UPDATE media_file SET user_excluded = ? WHERE id = ?",
+                [(code, fid) for fid in file_ids],
+            )
+            self._db.conn.commit()
+        return cur.rowcount
+
     def set_content_type(
         self, file_id: int, content_type: str, *, is_anime: bool = False, source: str = "manual"
     ) -> None:
@@ -170,7 +188,8 @@ class ScanRepo:
         clause = "WHERE kind = ?"
         params: list[Any] = [MediaKind.MOVIE.value]
         if only_candidates:
-            clause += " AND excluded_reason IS NULL AND reencoded_at IS NULL"
+            clause += (" AND excluded_reason IS NULL AND user_excluded IS NULL"
+                       " AND reencoded_at IS NULL")
         with self._db.lock:
             rows = self._db.conn.execute(
                 f"SELECT * FROM media_file {clause} "
@@ -186,9 +205,11 @@ class ScanRepo:
                 """
                 SELECT series_slug, MAX(series_title) AS series_title,
                        COUNT(*) AS n_episodes,
-                       SUM(CASE WHEN excluded_reason IS NULL AND reencoded_at IS NULL
+                       SUM(CASE WHEN excluded_reason IS NULL AND user_excluded IS NULL
+                                 AND reencoded_at IS NULL
                                 THEN 1 ELSE 0 END) AS n_candidates,
-                       COALESCE(SUM(CASE WHEN excluded_reason IS NULL AND reencoded_at IS NULL
+                       COALESCE(SUM(CASE WHEN excluded_reason IS NULL AND user_excluded IS NULL
+                                 AND reencoded_at IS NULL
                                 THEN est_gain_bytes ELSE 0 END), 0) AS est_gain_bytes,
                        MAX(score) AS top_score,
                        SUM(CASE WHEN reencoded_at IS NOT NULL THEN 1 ELSE 0 END) AS n_done,
@@ -215,7 +236,8 @@ class ScanRepo:
         with self._db.lock:
             rows = self._db.conn.execute(
                 "SELECT * FROM media_file "
-                "WHERE excluded_reason IS NOT NULL OR reencoded_at IS NOT NULL "
+                "WHERE excluded_reason IS NOT NULL OR user_excluded IS NOT NULL"
+                " OR reencoded_at IS NOT NULL "
                 "ORDER BY excluded_reason, path"
             ).fetchall()
         return [self._row_to_media(r) for r in rows]
@@ -409,6 +431,7 @@ class ScanRepo:
             classification=classification,
             score=score,
             reencoded_at=row["reencoded_at"],
+            user_excluded=row["user_excluded"],
         )
 
     @staticmethod

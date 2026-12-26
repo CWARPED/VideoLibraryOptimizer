@@ -601,10 +601,13 @@ class JobManager:
         self._wake.set()
 
     def retry_all(self) -> int:
-        """Retry every stopped or cancelled job (not failures). Returns the count."""
+        """Retry every stopped or cancelled job (not failures, not excluded files).
+        Returns the count."""
         n = 0
+        excluded = self._scan.user_excluded_ids()
         for job in self._jobs.list():
-            if job.state in (JobState.STOPPED, JobState.CANCELLED):
+            if job.state in (JobState.STOPPED, JobState.CANCELLED) \
+                    and job.media_file_id not in excluded:
                 try:
                     self.retry(job.id)  # type: ignore[arg-type]
                     n += 1
@@ -1230,6 +1233,10 @@ class JobManager:
         if not report.ok:
             failed = [c.name for c in report.checks if not c.passed]
             logger.warning("job %s: validation failed (%s)", job.id, ", ".join(failed))
+            if "size_gain" in failed and job.media_file_id is not None:
+                # Bigger than the original: stop proposing it (the simple mode
+                # queued such a file again). "Réinclure" undoes it.
+                self._scan.set_user_excluded([job.media_file_id], "no_gain")
             self._cleanup_workdir(job)
             self._set_state(
                 job.id, JobState.FAILED,

@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from ..core.enums import Codec
-from ..core.models import Job, MediaFile
+from ..core.models import USER_EXCLUSION_REASONS, Job, MediaFile
 
 
 # --- requests -----------------------------------------------------------
@@ -25,6 +25,17 @@ class BatchRequest(BaseModel):
     series_slug: str | None = None
     season: int | None = None
     series_slugs: list[str] = Field(default_factory=list)  # several whole series
+
+
+class ExcludeRequest(BaseModel):
+    """Take files out of the proposals (or put them back): same selection
+    shapes as a batch (files, a season, a series, several series)."""
+
+    excluded: bool = True
+    file_ids: list[int] = Field(default_factory=list)
+    series_slug: str | None = None
+    season: int | None = None
+    series_slugs: list[str] = Field(default_factory=list)
 
 
 class ProfileUpdate(BaseModel):
@@ -121,6 +132,10 @@ def exclusion_category(reason: str | None) -> str:
         return "dolby_vision"
     if r.startswith(("already efficient", "no estimated gain")):
         return "efficient"
+    if r == USER_EXCLUSION_REASONS["no_gain"]:
+        return "no_gain"
+    if r == USER_EXCLUSION_REASONS["manual"]:
+        return "user"
     return "other"
 
 
@@ -158,7 +173,8 @@ def media_to_dict(mf: MediaFile) -> dict[str, Any]:
         "est_out_bytes": s.est_out_bytes if s else None,
         "est_gain_bytes": s.est_gain_bytes if s else None,
         "score": s.score if s else None,
-        "excluded_reason": s.excluded_reason if s else None,
+        "excluded_reason": mf.excluded_reason,
+        "user_excluded": mf.user_excluded,
     }
 
 

@@ -102,6 +102,13 @@ class ScoreResult:
         return self.excluded_reason is None
 
 
+# Reasons shown for a user exclusion (French: translated on display).
+USER_EXCLUSION_REASONS = {
+    "manual": "exclu manuellement",
+    "no_gain": "aucun gain au dernier encodage",
+}
+
+
 @dataclass(slots=True)
 class MediaFile:
     """A scanned, probed, classified and scored library entry."""
@@ -114,6 +121,21 @@ class MediaFile:
     classification: Classification | None = None
     score: ScoreResult | None = None
     reencoded_at: float | None = None  # set once this app has re-encoded the file
+    # Taken out of the proposals by the user ("manual") or after an encode that
+    # saved nothing ("no_gain"); survives rescans, undone with "réinclure".
+    user_excluded: str | None = None
+
+    @property
+    def excluded_reason(self) -> str | None:
+        """Why the file is not proposed (user exclusion first, then scoring)."""
+        if self.user_excluded:
+            return USER_EXCLUSION_REASONS.get(self.user_excluded, USER_EXCLUSION_REASONS["manual"])
+        return self.score.excluded_reason if self.score else None
+
+    @property
+    def is_candidate(self) -> bool:
+        """Proposed for re-encode: not excluded, not already re-encoded."""
+        return self.excluded_reason is None and self.reencoded_at is None
 
 
 @dataclass(slots=True)

@@ -69,12 +69,19 @@ function movieTitle(m) {
 // plural(n, one, many), t() and tn() come from i18n.js.
 
 let toastTimer;
-function toast(msg, bad) {
-  const t = document.getElementById("toast");
-  t.textContent = msg;
-  t.className = "toast" + (bad ? " bad" : "");
+// `action` = { label, run }: a button in the toast (e.g. "Annuler").
+function toast(msg, bad, action) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  if (action) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "toast-act"; b.textContent = action.label;
+    b.addEventListener("click", () => { el.classList.add("hidden"); action.run(); });
+    el.append(" ", b);
+  }
+  el.className = "toast" + (bad ? " bad" : "");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add("hidden"), 4000);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), action ? 8000 : 4000);
 }
 
 // ---------- icons (inline SVG, stroke = currentColor) ----------
@@ -199,8 +206,9 @@ function handleWS(m) {
   switch (m.type) {
     case "snapshot": {
       // Keep the time estimates (only /api/jobs computes them), then refresh.
-      const est = new Map(state.jobs.map(j => [j.id, j.est]));
-      state.jobs = (m.jobs || []).map(j => ({ ...j, est: j.est || est.get(j.id) }));
+      const prev = new Map(state.jobs.map(j => [j.id, j]));
+      state.jobs = (m.jobs || []).map(j => ({ ...j, est: j.est || prev.get(j.id)?.est,
+        media_excluded: j.media_excluded ?? prev.get(j.id)?.media_excluded }));
       fetchJobs();
       if (m.scans) { state.scans = {}; m.scans.forEach((s) => { state.scans[s.scan_id] = s; }); }
       refreshQueueBadge();
@@ -728,6 +736,32 @@ async function encodeIds(ids, label) {
   return r;
 }
 
+// Take files out of the proposals (or put them back). The toast offers to undo.
+async function excludeMedia(body, excluded = true) {
+  try {
+    const r = await api("/api/media/exclude", { method: "POST", body: JSON.stringify({ ...body, excluded }) });
+    for (const id of r.file_ids) { state.selMovies.delete(id); state.selEpisodes.delete(id); }
+    if (excluded && body.series_slugs) body.series_slugs.forEach(s => state.selSeries.delete(s));
+    await afterExclusionChange();
+    const msg = excluded
+      ? tn(r.count, "{n} fichier exclu des propositions", "{n} fichiers exclus des propositions")
+      : tn(r.count, "{n} fichier réinclus", "{n} fichiers réinclus");
+    toast(msg, false, r.count ? { label: t("Annuler"), run: () => excludeMedia({ file_ids: r.file_ids }, !excluded) } : null);
+  } catch (e) { toast(e.message, true); }
+}
+async function afterExclusionChange() {
+  await Promise.all([loadMovies(), loadSeries(), state.openSeries ? refreshSeriesDetail() : null]);
+  fetchJobs();
+  if (state.view === "movies" || state.view === "series") render();
+  if (state.view === "scan") loadExcluded();
+}
+// "Fichiers exclus…": the Scan page, its excluded groups unfolded.
+function showExcluded() {
+  state.openExcl = new Set(["user", "no_gain"]);
+  state.scrollExcl = true;
+  if (state.view === "scan") loadExcluded(); else navigate("scan");
+}
+
 // ---------- SCAN ----------
 function renderScan() {
   app.innerHTML = `
@@ -820,6 +854,8 @@ function renderScanProgress() {
 }
 
 const EXCL_GROUPS = [
+  { key: "user", label: t("Exclus par toi"), cls: "warn", hint: t("Plus proposés, même par le mode simple."), reinclude: true },
+  { key: "no_gain", label: t("Sans gain à l'encodage"), cls: "bad", hint: t("Le fichier encodé était plus gros que l'original."), reinclude: true },
   { key: "reencoded", label: t("Déjà réencodés"), cls: "good", hint: t("Traités par l'application.") },
   { key: "unreadable", label: t("Illisibles"), cls: "bad", hint: t("Fichier corrompu ou tronqué : à remplacer.") },
   { key: "dolby_vision", label: "Dolby Vision", cls: "hdr", hint: t("Exclus par défaut (réglable).") },
@@ -839,28 +875,45 @@ async function loadExcluded() {
     .map(g => ({ ...g, files: items.filter(i => i.category === g.key) }))
     .filter(g => g.files.length);
 
+  const open = state.openExcl || (state.openExcl = new Set());
   el.innerHTML = `<h3 style="margin:22px 0 10px">${t("Fichiers ignorés")} <span class="muted">(${items.length})</span></h3>` +
     groups.map(g => `
-      <div class="season">
+      <div class="season" id="excl-group-${g.key}">
         <div class="shead" data-excl="${g.key}">
           <span class="chip ${g.cls}">${g.files.length}</span>
           <span class="s-title">${g.label}</span>
           ${g.hint ? `<span class="muted small">${esc(g.hint)}</span>` : ""}
           <span class="spacer"></span><span class="muted">${icon("chevron")}</span>
         </div>
-        <div class="body hidden" id="excl-${g.key}">
+        <div class="body ${open.has(g.key) ? "" : "hidden"}" id="excl-${g.key}">
+          ${g.reinclude && g.files.length > 1 ? `<div class="excl-row"><button class="btn ghost sm" data-reinc-all="${g.key}">${icon("undo")}${t("Tout réinclure ({n})", { n: g.files.length })}</button></div>` : ""}
           ${g.files.map(f => `
-            <div class="excl-row">
-              <div class="name">${esc(f.filename)}</div>
-              <div class="path">${esc(f.path)}</div>
-              ${f.reason ? `<div class="chip ${g.cls}" style="margin-top:6px">${esc(f.reason)}</div>` : ""}
+            <div class="excl-row${g.reinclude ? " with-act" : ""}">
+              <div class="excl-txt">
+                <div class="name">${esc(f.filename)}</div>
+                <div class="path">${esc(f.path)}</div>
+                ${f.reason && !g.reinclude ? `<div class="chip ${g.cls}" style="margin-top:6px">${esc(tServer(f.reason))}</div>` : ""}
+              </div>
+              ${g.reinclude ? `<button class="btn ghost sm" data-reinc="${f.id}">${icon("undo")}${t("Réinclure")}</button>` : ""}
             </div>`).join("")}
         </div>
       </div>`).join("");
 
   el.querySelectorAll("[data-excl]").forEach(h => h.addEventListener("click", () => {
-    document.getElementById(`excl-${h.dataset.excl}`).classList.toggle("hidden");
+    const k = h.dataset.excl;
+    open.has(k) ? open.delete(k) : open.add(k);
+    document.getElementById(`excl-${k}`).classList.toggle("hidden", !open.has(k));
   }));
+  el.querySelectorAll("[data-reinc]").forEach(b => b.addEventListener("click", () =>
+    excludeMedia({ file_ids: [+b.dataset.reinc] }, false)));
+  el.querySelectorAll("[data-reinc-all]").forEach(b => b.addEventListener("click", () =>
+    excludeMedia({ file_ids: items.filter(i => i.category === b.dataset.reincAll).map(i => i.id) }, false)));
+  if (state.scrollExcl) {
+    state.scrollExcl = false;
+    const first = groups.find(g => g.reinclude);
+    const target = first ? document.getElementById(`excl-group-${first.key}`) : el;
+    target.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
 }
 
 // ---------- content type badge + manual override ----------
@@ -1028,6 +1081,10 @@ function renderMovies() {
     ${selectionBar("", "m-encode", 0)}`;
 
   document.getElementById("m-more").addEventListener("click", (e) => openMenu(e.currentTarget, [
+    { icon: "x", label: t("Exclure la sélection ({n})", { n: state.selMovies.size }), disabled: state.selMovies.size === 0,
+      run: () => excludeMedia({ file_ids: [...state.selMovies] }) },
+    { icon: "undo", label: t("Fichiers exclus…"), run: showExcluded },
+    "-",
     { icon: "trash", label: t("Vider le cache films"), danger: true, run: () => clearCache("movies") },
   ]));
   const q = document.getElementById("m-q");
@@ -1083,6 +1140,8 @@ async function encodeMovies() {
 function episodeStateBadge(e) {
   if (e.reencoded) return `<span class="chip good" title="${t("Déjà réencodé par l'application")}">✓ ${t("réencodé")}</span>`;
   if (e.in_queue) return `<span class="chip hdr" title="${t("Déjà dans la file d'attente")}">${t("en file")}</span>`;
+  if (e.user_excluded === "no_gain") return `<span class="chip bad" title="${t("Le fichier encodé était plus gros que l'original.")}">${t("sans gain")}</span>`;
+  if (e.user_excluded) return `<span class="chip warn" title="${t("Exclu par toi")}">${t("exclu")}</span>`;
   if (e.excluded_reason) return `<span class="chip" title="${esc(e.excluded_reason)}">${t("ignoré")}</span>`;
   return `<span class="chip warn">${t("à traiter")}</span>`;
 }
@@ -1169,6 +1228,10 @@ function renderSeries() {
       run: () => { ss.forEach(s => s.n_candidates && state.selSeries.add(s.series_slug)); renderSeries(); } },
     { icon: "x", label: t("Tout désélectionner"), disabled: state.selSeries.size === 0,
       run: () => { state.selSeries.clear(); renderSeries(); } },
+    "-",
+    { icon: "x", label: tn(state.selSeries.size, "Exclure la série cochée", "Exclure les {n} séries cochées"), disabled: state.selSeries.size === 0,
+      run: () => excludeMedia({ series_slugs: [...state.selSeries] }) },
+    { icon: "undo", label: t("Fichiers exclus…"), run: showExcluded },
     "-",
     { icon: "trash", label: t("Vider le cache séries"), danger: true, run: () => clearCache("series") },
   ]));
@@ -1326,6 +1389,7 @@ function renderSeriesDetail() {
     <div class="page-head">
       <a class="btn ghost sm icon" href="${href("series")}" aria-label="${t("Retour aux séries")}">${icon("back")}</a>
       <h2>${esc(s.series_title)}</h2>
+      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="sd-more" title="${t("Plus d'actions")}" aria-label="${t("Plus d'actions")}">${icon("more")}</button></div></div>
     </div>
     <div class="series-sum">
       <label class="check-line"><input type="checkbox" id="series-all" ${allSeriesSel ? "checked" : ""} ${eligAll.length ? "" : "disabled"}>
@@ -1337,6 +1401,16 @@ function renderSeriesDetail() {
     ${selectionBar("", "s-encode", 0)}`;
 
   app.querySelectorAll("input[data-partial='1']").forEach(cb => { cb.indeterminate = true; });
+  document.getElementById("sd-more").addEventListener("click", (e) => {
+    const selIds = allEps.filter(x => state.selEpisodes.has(x.id)).map(x => x.id);
+    const exclIds = allEps.filter(x => x.user_excluded).map(x => x.id);
+    openMenu(e.currentTarget, [
+      { icon: "x", label: t("Exclure la sélection ({n})", { n: selIds.length }), disabled: !selIds.length,
+        run: () => excludeMedia({ file_ids: selIds }) },
+      { icon: "undo", label: t("Réinclure les épisodes exclus ({n})", { n: exclIds.length }), disabled: !exclIds.length,
+        run: () => excludeMedia({ file_ids: exclIds }, false) },
+    ]);
+  });
   bindSelectionBar();
   bindTypeBadges();
   bindRowToggle("[data-row]", "data-ep", (id, on, row) => {
@@ -2358,14 +2432,18 @@ function jobCard(j) {
     body = `<div class="muted small">${t("Validé.")} ${rank === 1 && !sending ? t("Renvoi vers la bibliothèque imminent.") : (rank === 1 ? t("En attente de renvoi ({rank}er dans la file).", { rank }) : t("En attente de renvoi ({rank}e dans la file).", { rank }))}</div>`;
     actions = `<button class="btn ghost sm" data-act="unconfirm">${icon("undo")}${t("Annuler la validation")}</button>`;
   } else if (j.state === "STOPPED") {
-    body = `<div class="muted small">${t("Arrêté : la progression est perdue.")}</div>`;
+    body = `<div class="muted small">${t("Arrêté : la progression est perdue.")}${j.media_excluded ? " " + t("Fichier exclu des propositions.") : ""}</div>`;
     actions = `<button class="btn good sm" data-act="retry">${icon("refresh")}${t("Relancer")}</button>
       <button class="btn ghost sm" data-act="cancel">${t("Annuler")}</button>`;
   } else if (j.state === "CANCELLED") {
+    if (j.media_excluded) body = `<div class="muted small">${t("Fichier exclu des propositions.")}</div>`;
     actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Relancer")}</button>`;
   } else if (j.state === "FAILED") {
-    body = `<div class="err-box">${esc(tServer(j.error_message) || t("échec"))}</div>`;
-    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Réessayer")}</button>`;
+    body = failureBlock(j);
+    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Réessayer")}</button>`
+      + (j.media_file_id == null ? "" : j.media_excluded
+        ? `<button class="btn ghost sm" data-act="include">${icon("undo")}${t("Réinclure")}</button>`
+        : `<button class="btn ghost sm" data-act="exclude">${icon("x")}${t("Exclure")}</button>`);
   } else if (j.state === "DONE") {
     body = `<div class="vsum"><span class="gain">−${fmtBytes(j.gain_bytes)}</span><span class="muted">${fmtBytes(j.size_src_bytes)} → ${fmtBytes(j.size_out_bytes)}</span></div>`;
     if (j.restorable) actions = `<button class="btn ghost sm" data-act="restore">${icon("undo")}${t("Remettre l'original")}</button>`;
@@ -2408,7 +2486,7 @@ function validationBlock(j) {
   const ko = checks.filter(c => !c.passed);
   const open = state.openChecks.has(j.id) || ko.length > 0;
   const list = checks.map(c =>
-    `<span class="check ${c.passed ? "ok" : "ko"}" title="${esc(c.detail)}">${esc(CHECK_LABELS[c.name] || c.name)}</span>`).join("");
+    `<span class="check ${c.passed ? "ok" : "ko"}" title="${esc(c.passed ? c.detail : explainCheck(c, report))}">${esc(CHECK_LABELS[c.name] || c.name)}</span>`).join("");
   return `<div class="vsum">
       <span class="gain">−${fmtBytes(report.gain_bytes)}</span>
       <span class="muted">${fmtBytes(report.size_src_bytes)} → ${fmtBytes(report.size_out_bytes)}</span>
@@ -2417,6 +2495,103 @@ function validationBlock(j) {
         : `<span style="color:var(--good)">✓</span> ${t("{ok}/{total} contrôles", { ok: checks.length, total: checks.length })}`} ${open ? "▴" : "▾"}</button>
     </div>
     ${open ? `<div class="checks">${list}</div>` : ""}`;
+}
+// ---------- failures in plain words ----------
+// Reads the validation report written by backend/vlo/encode/validate.py
+// (keep the regexes below in sync with its `detail` strings).
+function explainCheck(c, report) {
+  const d = c.detail || "";
+  const m = (re) => d.match(re);
+  let x;
+  switch (c.name) {
+    case "size_gain":
+      return t("Le fichier encodé ({out}) est plus gros que l'original ({src}) : rien à gagner.",
+        { out: fmtBytes(report.size_out_bytes), src: fmtBytes(report.size_src_bytes) });
+    case "duration":
+      return (x = m(/src=([\d.]+)s out=([\d.]+)s/))
+        ? t("Durée différente : {src} pour l'original, {out} après encodage.", { src: fmtClock(+x[1]), out: fmtClock(+x[2]) })
+        : t("Durée différente de l'original.");
+    case "audio_complete":
+      return (x = m(/audio ends at (\d+)s \/ (\d+)s/))
+        ? t("Le son s'arrête à {at} sur {total}.", { at: fmtClock(+x[1]), total: fmtClock(+x[2]) })
+        : t("Le son s'arrête avant la fin.");
+    case "audio_tracks":
+      return (x = m(/src=(\d+) out=(\d+)/))
+        ? t("Pistes audio : {src} dans l'original, {out} après encodage.", { src: x[1], out: x[2] })
+        : t("Pistes audio manquantes.");
+    case "subtitle_tracks":
+      return (x = m(/src=(\d+) out=(\d+)/))
+        ? t("Sous-titres : {src} pistes dans l'original, {out} après encodage.", { src: x[1], out: x[2] })
+        : t("Sous-titres manquants.");
+    case "readable": return t("Le fichier encodé contient des erreurs de lecture.");
+    case "video_codec":
+      return (x = m(/expected=(\S+) got=(\S+)/))
+        ? t("Codec vidéo inattendu : {got} au lieu de {expected}.", { got: x[2], expected: x[1] })
+        : t("Codec vidéo inattendu.");
+    case "pixel_format":
+      return (x = m(/expected (\S+), got=(\S+)/))
+        ? t("Profondeur de couleur inattendue : {got} au lieu de {expected}.", { got: x[2], expected: x[1] })
+        : t("Profondeur de couleur inattendue.");
+  }
+  return d;
+}
+// What to do, by failed check (most telling first).
+const CHECK_HINTS = [
+  ["duration", t("La source est sans doute mal horodatée ou abîmée : réessayer donnera le même résultat. Exclus-la ou remplace-la par une autre version.")],
+  ["audio_complete", t("La source est sans doute abîmée : réessayer donnera le même résultat. Exclus-la ou remplace-la par une autre version.")],
+  ["readable", t("Réessaie ; si ça recommence, la source est sans doute abîmée.")],
+  ["audio_tracks", t("Une piste n'a pas pu être recopiée. Exclus le fichier, et signale-le avec les détails techniques.")],
+  ["subtitle_tracks", t("Une piste n'a pas pu être recopiée. Exclus le fichier, et signale-le avec les détails techniques.")],
+  ["video_codec", t("Réessaie ; si ça recommence, signale-le avec les détails techniques.")],
+  ["pixel_format", t("Réessaie ; si ça recommence, signale-le avec les détails techniques.")],
+  ["size_gain", t("Ce fichier est déjà bien compressé pour ce réglage.")],
+];
+// Errors raised while copying / encoding: [pattern, title, hint, original untouched?]
+const FAILURE_PATTERNS = [
+  [/No space left on device|Errno 28/i, () => t("Plus de place sur le disque de travail."), t("Libère de la place, puis réessaie."), true],
+  [/ffmpeg exited with (-?\d+)/, (x) => t("ffmpeg s'est arrêté sur une erreur (code {code}).", { code: x[1] }),
+    t("Réessaie. Si ça recommence, la source est sans doute abîmée : exclus-la ou remplace-la."), true],
+  [/source file not found/, () => t("Fichier original introuvable."),
+    t("Il a été déplacé ou renommé, ou le NAS est déconnecté. Relance un scan du dossier."), true],
+  [/copy from source failed/, () => t("Copie depuis la bibliothèque impossible."),
+    t("Vérifie que le NAS est accessible, puis réessaie."), true],
+  [/could not probe/, () => t("ffprobe n'a pas pu lire le fichier."),
+    t("La source est peut-être abîmée. Réessaie, sinon exclus-la."), true],
+  [/local output missing|staged local copy missing/, () => t("Le fichier de travail a disparu."),
+    t("Le dossier de travail a peut-être été vidé. Réessaie."), true],
+  [/ffmpeg not found/, () => t("ffmpeg introuvable."), t("Vérifie ffmpeg dans les réglages."), true],
+];
+function explainFailure(j) {
+  const raw = j.error_message || "";
+  let report = null;
+  try { report = JSON.parse(j.validation_json); } catch (_) { /* no report */ }
+  const ko = report && report.checks ? report.checks.filter(c => !c.passed) : [];
+  if (raw.startsWith("validation failed") && ko.length) {
+    const names = new Set(ko.map(c => c.name));
+    const hint = CHECK_HINTS.find(([n]) => names.has(n));
+    return {
+      title: tn(ko.length, "Le fichier encodé n'a pas passé le contrôle :", "Le fichier encodé n'a pas passé {n} contrôles :"),
+      lines: ko.map(c => explainCheck(c, report)), hint: hint ? hint[1] : "", safe: true,
+      tech: ko.map(c => `${c.name}: ${c.detail}`).join("\n"),
+    };
+  }
+  const msg = raw.replace(/^[A-Za-z]+(?:Error|Exception): /, "");
+  for (const [re, title, hint, safe] of FAILURE_PATTERNS) {
+    const x = msg.match(re);
+    if (x) return { title: title(x), lines: [], hint, safe, tech: raw };
+  }
+  const first = msg.split("\n")[0];
+  return { title: tServer(first) || t("échec"), lines: [], hint: "", safe: false, tech: raw !== first ? raw : "" };
+}
+function failureBlock(j) {
+  const f = explainFailure(j);
+  const note = [f.safe ? t("L'original n'a pas été modifié.") : "", f.hint].filter(Boolean).join(" ");
+  return `<div class="err-box rich"><strong>${esc(f.title)}</strong>${f.lines.length
+      ? `<ul class="err-lines">${f.lines.map(l => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}</div>`
+    + (note ? `<div class="err-hint">${esc(note)}</div>` : "")
+    + (j.media_excluded
+      ? `<div class="err-hint">${t("Il n'est plus proposé (listes, mode simple).")}</div>` : "")
+    + (f.tech ? `<details class="err-tech"><summary>${t("Détails techniques")}</summary><pre>${esc(f.tech)}</pre></details>` : "");
 }
 function stateLabel(s) {
   return ({
@@ -2428,6 +2603,11 @@ function stateLabel(s) {
   })[s] || s;
 }
 async function jobAction(id, act) {
+  if (act === "exclude" || act === "include") {
+    const j = state.jobs.find(x => x.id === id);
+    if (j && j.media_file_id != null) await excludeMedia({ file_ids: [j.media_file_id] }, act === "exclude");
+    return;
+  }
   try {
     if (act === "forcestop") {
       if (!confirm(t("Arrêter cet encodage ? La progression est perdue ; tu pourras le relancer ou l'annuler."))) return;
