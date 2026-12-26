@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from typing import Any
 
@@ -47,3 +48,38 @@ def run_ffprobe(ffprobe_bin: str, path: str, *, timeout: float = 120.0) -> dict[
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise ProbeError(f"ffprobe returned invalid JSON for {path}") from exc
+
+
+# mov/mp4 demuxer debug line, one per edit-list entry (libavformat/mov.c).
+_EDIT = re.compile(r"Processing st: (\d+), edit list \d+ - media time: (-?\d+), duration: (\d+)")
+
+
+def repeated_edits(log: str) -> bool:
+    """True when an MP4/MOV edit list plays the same segment of a stream twice.
+
+    Some old muxers (mp4creator 1.6) wrote two identical entries: ffmpeg then
+    reads the whole video twice (a 4:26 episode comes out 8:52 long) while
+    players and the container's duration say 4:26. Empty edits (media time -1,
+    a start delay) are normal and ignored.
+    """
+    seen: set[tuple[str, str]] = set()
+    for stream, media_time, _ in _EDIT.findall(log):
+        if int(media_time) < 0:
+            continue
+        if (stream, media_time) in seen:
+            return True
+        seen.add((stream, media_time))
+    return False
+
+
+def has_repeated_edits(ffprobe_bin: str, path: str, *, timeout: float = 60.0) -> bool:
+    """Read the container header and look for a repeated edit-list segment."""
+    try:
+        proc = subprocess.run(
+            [ffprobe_bin, "-hide_banner", "-v", "debug", "-i", path],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return repeated_edits(proc.stderr)
