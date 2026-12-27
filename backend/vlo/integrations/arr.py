@@ -7,10 +7,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .http import IntegrationError, join_url, request_json
+from .http import TIMEOUT_S, IntegrationError, join_url, request_json
 from .paths import folder_names, split_path
 
 Requester = Callable[..., Any]
+_LIST_TIMEOUT_S = 45.0
 
 # kind -> (list endpoint, command name, id field of the command)
 _KINDS = {
@@ -27,9 +28,10 @@ class ArrClient:
         self.kind = kind
         self._url, self._key, self._request = url, api_key.strip(), request
 
-    def _call(self, method: str, path: str, body: Any = None) -> Any:
+    def _call(self, method: str, path: str, body: Any = None,
+              timeout: float = TIMEOUT_S) -> Any:
         return self._request(method, join_url(self._url, "/api/v3/" + path.lstrip("/")),
-                             headers={"X-Api-Key": self._key}, body=body)
+                             headers={"X-Api-Key": self._key}, body=body, timeout=timeout)
 
     def check(self) -> str:
         """``"Sonarr 4.0.9"`` (raises :class:`IntegrationError`)."""
@@ -43,7 +45,8 @@ class ArrClient:
 
     def _index(self) -> dict[str, int]:
         """Folder name (lower-case) of each series/movie -> its id."""
-        items = self._call("GET", _KINDS[self.kind][0]) or []
+        # The whole list: a Sonarr left idle took more than 10 s to answer once.
+        items = self._call("GET", _KINDS[self.kind][0], timeout=_LIST_TIMEOUT_S) or []
         out: dict[str, int] = {}
         for it in items:
             segs = split_path(it.get("path") or "")

@@ -66,8 +66,12 @@ class JellyfinClient:
         self._url, self._key, self._request = url, api_key.strip(), request
 
     def _call(self, method: str, path: str, body: Any = None) -> Any:
-        return self._request(method, join_url(self._url, path),
-                             headers={"X-Emby-Token": self._key}, body=body)
+        # Recent Jellyfin servers refuse the legacy X-Emby-Token header (401)
+        # and only read the Authorization scheme; Emby reads the legacy one.
+        return self._request(method, join_url(self._url, path), body=body, headers={
+            "Authorization": f'MediaBrowser Token="{self._key}"',
+            "X-Emby-Token": self._key,
+        })
 
     def check(self) -> str:
         data = self._call("GET", "/System/Info")

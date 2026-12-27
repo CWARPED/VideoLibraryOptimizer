@@ -333,3 +333,17 @@ def test_test_buttons(fake):
         {"ok": True, "detail": ""}
     assert svc.test("radarr", {"radarr_url": "http://127.0.0.1:9", "radarr_api_key": "k"})[
         "error"] == "unreachable"
+
+
+def test_jellyfin_sends_the_authorization_scheme_recent_servers_require():
+    # Jellyfin with legacy authorization off answers 401 to X-Emby-Token alone.
+    from vlo.integrations.mediaservers import JellyfinClient
+    seen = {}
+
+    def request(method, url, *, headers=None, body=None, **_):
+        seen.update(headers or {})
+        return {"ServerName": "Nas"}
+
+    assert JellyfinClient("http://nas:8096", " k3y ", request).check() == "Nas"
+    assert seen["Authorization"] == 'MediaBrowser Token="k3y"'
+    assert seen["X-Emby-Token"] == "k3y"        # Emby still reads this one
