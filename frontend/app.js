@@ -360,6 +360,31 @@ function queueStatus() {
   const pct = enc.length ? Math.round(Math.min(...enc.map(j => (j.progress || 0) * 100))) : null;
   return { mode, busy, waiting, enc: enc.length, pct, live: c(["COPYING_IN", "ENCODING", "PAUSED"]) };
 }
+// Queue stopped but work still running: what, and until when. The encodes in
+// progress go to their end (hours for a film); a finished encode is then
+// checked (the whole file is decoded: ffmpeg keeps the CPU busy for minutes).
+function stopProgress() {
+  const enc = state.jobs.filter(j => j.state === "ENCODING");
+  const left = enc.map(j => j.est && j.est.remaining_s).filter(x => x != null);
+  return {
+    enc: enc.length,
+    val: state.jobs.filter(j => j.state === "VALIDATING").length,
+    // Known only when every running encode has an estimate.
+    leftS: enc.length && left.length === enc.length ? Math.max(0, sinceJobs(Math.max(...left))) : null,
+  };
+}
+function stopBannerText(nLive) {
+  const p = stopProgress();
+  if (p.enc && p.leftS != null) {
+    const time = fmtAt(p.leftS);
+    if (p.val) return t("Arrêt en cours : {enc} en encodage (fin vers {time}), {val} en vérification. Rien de nouveau ne démarre.", { enc: p.enc, val: p.val, time });
+    return tn(p.enc, "Arrêt en cours : {n} encodage se termine, fin vers {time}. Rien de nouveau ne démarre.",
+      "Arrêt en cours : {n} encodages se terminent, fin vers {time}. Rien de nouveau ne démarre.", { time });
+  }
+  if (!p.enc && p.val) return tn(p.val, "File arrêtée. Vérification de {n} fichier encodé en cours (quelques minutes).",
+    "File arrêtée. Vérification de {n} fichiers encodés en cours (quelques minutes).");
+  return tn(nLive, "Arrêt en cours : {n} traitement se termine, aucun nouveau ne démarre.", "Arrêt en cours : {n} traitements se terminent, aucun nouveau ne démarre.");
+}
 // After adding files: say whether they will start or wait for "Lancer".
 function addedMsg(what) {
   return state.queueStopped || state.queuePaused
@@ -425,7 +450,12 @@ function renderQctl() {
   } else if (q.mode === "paused") {
     html = `<span class="qctl-pct warn-txt">${t("En pause")}</span><button class="btn good sm icon" data-q="launch" title="${t("Reprendre")}" aria-label="${t("Reprendre")}">${icon("play")}</button>${stopBtn}`;
   } else {  // finishing
-    html = `<span class="qctl-pct muted" title="${t("La file s'arrête après les encodages en cours")}">${pct ? `${t("{pct} %", { pct: q.pct })} · ` : ""}${t("arrêt…")}</span>${q.live ? stopBtn : ""}`;
+    const p = stopProgress();
+    // Rounded to 5 min so the label (and the bar's layout) does not change every second.
+    const left = p.leftS != null ? fmtDurShort(Math.max(300, Math.ceil(p.leftS / 300) * 300)) : null;
+    const txt = left ? t("arrêt dans ≈ {dur}", { dur: left }) : !p.enc && p.val ? t("vérification…") : t("arrêt…");
+    const short = left ? `≈ ${left}` : !p.enc && p.val ? t("vérif…") : t("arrêt…");
+    html = `<span class="qctl-pct muted qctl-fin" title="${esc(stopBannerText(q.busy))}">${icon(left || p.enc ? "stop" : "check")}<span class="qf-long">${txt}</span><span class="qf-short">${short}</span></span>${q.live ? stopBtn : ""}`;
   }
   if (html === qctlLast) return;  // live % updates: no flicker, keeps focus
   qctlLast = html;
@@ -2157,7 +2187,7 @@ function renderQueue() {
     </div>
     ${paused ? `<div class="banner">${icon("pause")}${t("File en pause : encodages figés, aucun ne démarre.")}</div>` : ""}
     ${!paused && !stopped && autoHold() && (nQueued || count(["PAUSED"])) ? `<div class="banner">${icon("clock")}<span>${esc(autoHoldTitle())}</span><button class="btn ghost sm" id="q-run-now">${t("Lancer maintenant")}</button></div>` : ""}
-    ${stopped && nLive ? `<div class="banner">${icon("stop")}${tn(nLive, "Arrêt en cours : {n} traitement se termine, aucun nouveau ne démarre.", "Arrêt en cours : {n} traitements se terminent, aucun nouveau ne démarre.")}</div>` : ""}
+    ${stopped && nLive ? `<div class="banner">${icon("stop")}${stopBannerText(nLive)}</div>` : ""}
     ${stopped && !nLive && nQueued ? `<div class="banner">${icon("stop")}${tn(nQueued, "File arrêtée : {n} fichier attend. « Lancer la file » quand tu veux.", "File arrêtée : {n} fichiers attendent. « Lancer la file » quand tu veux.")}</div>` : ""}
     ${jobs.length ? `<div class="qsummary">
       <div class="qstat accent"><div class="k">${t("En cours")}</div><div class="v">${nRunning}</div></div>

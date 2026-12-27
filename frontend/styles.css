@@ -953,3 +953,9 @@ input[type=time] { color-scheme: dark; }
   .vol-scale span:first-child { flex: 1 0 100%; text-align: center; }
 }
 .vol-note { margin-top: 8px; font-size: 12px; color: var(--muted); }
+
+/* queue stopping (top bar): what is still running, until when */
+.qctl .qctl-fin { display: inline-flex; align-items: center; gap: 5px; }
+.qctl .qctl-fin svg { width: 14px; height: 14px; flex: none; }
+.qctl .qf-short { display: none; }
+@media (max-width: 760px) { .qctl .qf-long { display: none; } .qctl .qf-short { display: inline; } }
