@@ -32,7 +32,9 @@ from ..encode.profiles import params_for, resolve_encode_params
 from ..encode.runner import EncodeProgress, EncodeRunner
 from ..encode.validate import validate_output
 from ..oscompat import long_path, resume_process, suspend_process
+from ..scoring.compress import CompressSample, measure
 from ..storage import repo_trash
+from ..storage.repo_compress import CompressStatsRepo
 from ..storage.repo_jobs import JobsRepo
 from ..storage.repo_scan import ScanRepo
 from ..storage.repo_settings import SettingsRepo
@@ -70,6 +72,7 @@ class JobManager:
         self._jobs = jobs_repo
         self._trash = trash_repo or TrashRepo(jobs_repo._db)
         self._stats = EncodeStatsRepo(jobs_repo._db)
+        self._compress = CompressStatsRepo(jobs_repo._db)
         # Encode clocks (pauses excluded) and concurrency, for speed/ETA/estimates.
         self._mono = time.monotonic
         self._act_total: dict[int, float] = {}
@@ -1240,6 +1243,7 @@ class JobManager:
         if cancel_event.is_set():  # cancelled during validation
             self._end_cancelled(job)
             return
+        self._record_compression(job, src_probe, out_probe)
 
         # Wait for the user. Output stays on local disk.
         logger.info("job %s: ready for confirmation (gain %d bytes)", job.id, report.gain_bytes)
@@ -1359,6 +1363,21 @@ class JobManager:
         ), self._now())
         logger.info("job %s: encoded in %.0f s of active time (x%.1f in parallel)",
                     job.id, active, conc)
+
+    def _record_compression(self, job: Job, src: ProbeResult, out: ProbeResult) -> None:
+        """Store how much this encode really shrank its video (size estimates)."""
+        assert job.id is not None
+        m = measure(size_src=src.size_bytes, size_out=out.size_bytes,
+                    out_video_bps=out.video_bitrate_bps, width=src.width, height=src.height,
+                    fps=src.fps, duration_s=src.duration_s)
+        if m is None:
+            return
+        film, group = self._film_group(job)
+        self._compress.add(job.id, CompressSample(
+            codec=job.codec.value, crf=job.crf, content_type=self._content_type(job),
+            film=film, group=group, height=src.height or 0, hdr=bool(src.is_hdr),
+            src_bpp=m[0], out_bpp=m[1],
+        ), self._now())
 
     def _estimator_for(self, samples: list[est.Sample]) -> est.Estimator:
         # The models are fitted once per sample list (a series list estimates

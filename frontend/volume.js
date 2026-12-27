@@ -150,6 +150,9 @@ function volRenderBody() {
     <div class="panel vol-hero">
       <h3>${t("{now} aujourd'hui, {after} après réencodage", { now: volBytes(T.size), after: volBytes(T.size - T.gain) })}</h3>
       <div class="vol-stack">${hero.map(s => `<i style="flex:${T.parts[s.key]} 0 0;background:${s.color}" title="${esc(s.label)} : ${volBytes(T.parts[s.key])}"></i>`).join("")}</div>
+      <div class="vol-note">${state.mapGainSamples
+        ? tn(state.mapGainSamples, "Gain calibré sur {n} encodage terminé.", "Gain calibré sur {n} encodages terminés.")
+        : t("Gain théorique : il sera calibré sur tes premiers encodages.")}</div>
       <div class="vol-legend">${hero.map(s => `<span><i style="background:${s.color}"></i>${s.label} <b>${volBytes(T.parts[s.key])}</b></span>`).join("")}</div>
     </div>
     <div class="vol-grid">

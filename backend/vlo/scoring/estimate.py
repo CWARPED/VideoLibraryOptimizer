@@ -12,6 +12,7 @@ def estimate_output_bytes(
     duration_s: float,
     crf_factor: float,
     video_floor_ratio: float = 0.10,
+    learnt_bpp: float | None = None,
 ) -> int:
     """Estimate the output size after re-encoding only the video stream.
 
@@ -21,6 +22,8 @@ def estimate_output_bytes(
     (so the chosen CRF actually drives the estimate). Two clamps keep it sane:
     we never predict a video *larger* than the source, and never smaller than
     ``video_floor_ratio`` of the source video (guard against over-optimism).
+    ``learnt_bpp`` is what this machine's finished encodes say the video will
+    weigh (see ``compress.py``); it can only raise the estimate.
     """
     if pixels_per_sec <= 0 or duration_s <= 0 or video_bitrate_bps <= 0:
         return size_src_bytes
@@ -30,6 +33,8 @@ def estimate_output_bytes(
 
     bpp_src = video_bitrate_bps / pixels_per_sec
     expected_bpp = bpp_target * crf_factor
+    if learnt_bpp is not None:
+        expected_bpp = max(expected_bpp, learnt_bpp)
     est_bpp = min(bpp_src, expected_bpp)               # can't grow by re-encoding down
     est_bpp = max(est_bpp, video_floor_ratio * bpp_src)  # video safety floor
 

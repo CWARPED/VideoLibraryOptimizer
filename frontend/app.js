@@ -900,6 +900,10 @@ function bindTypeBadges() {
 }
 function gainBar(bytes, maxBytes) {
   const pct = maxBytes > 0 ? Math.round((bytes || 0) / maxBytes * 100) : 0;
+  // Nothing measurable to gain (the finished encodes of this kind kept their
+  // size): say so rather than a green "−0 Ko".
+  if (!bytes) return `<div class="gain-cell"><div class="gain-bar"></div>
+    <span class="muted" title="${t("D'après les encodages terminés, ce type de fichier ne rétrécit presque pas.")}">${t("gain faible")}</span></div>`;
   return `<div class="gain-cell"><div class="gain-bar"><span style="width:${pct}%"></span></div>
     <span class="gain-val">−${fmtBytes(bytes)}</span></div>`;
 }
@@ -1420,6 +1424,7 @@ let mapSelIds = new Set(); // ids of the currently highlighted files (single or 
 async function loadMapData() {
   const [f, s] = await Promise.all([api(`/api/files?${cp()}`), api("/api/scans")]);
   state.mapFiles = f.files;
+  state.mapGainSamples = f.gain_samples || 0;
   state.mapScans = s.scans;
   state.mapLoaded = true;
 }

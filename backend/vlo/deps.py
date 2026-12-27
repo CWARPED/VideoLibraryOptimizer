@@ -25,8 +25,11 @@ from .preview.service import PreviewService
 from .probe.service import ProbeService
 from .scan.classifier import classify, slugify
 from .scan.scanner import ScanProgress, ScanService
+from .scoring.compress import fit_compress
+from .scoring.reference import HDR_MULTIPLIER, bpp_target_for_height
 from .scoring.score import ScoringConfig, compute_score
 from .storage.db import Database
+from .storage.repo_compress import CompressStatsRepo
 from .storage.repo_jobs import JobsRepo
 from .storage.repo_meta import CachedGenre, MetadataRepo
 from .storage.repo_scan import ScanRepo
@@ -96,7 +99,25 @@ class AppState:
         self.preview.ffmpeg, self.preview.ffprobe = ffmpeg, ffprobe
 
     # --- scoring config (persisted settings override env defaults) ------
+    def _compress_model(self, cfg: ScoringConfig):
+        """Size model fitted on the finished encodes (refitted when one is added
+        or the reference table changes)."""
+        repo = CompressStatsRepo(self.db)
+        key = (repo.version(), tuple(cfg.bands or ()), tuple(cfg.animation_bands or ()))
+        if getattr(self, "_compress_key", None) != key:
+            def target_of(s):
+                t = bpp_target_for_height(s.height, cfg.bands_for(s.content_type))
+                return t * HDR_MULTIPLIER if s.hdr else t
+            self._compress_cache = fit_compress(repo.all(), target_of)
+            self._compress_key = key
+        return self._compress_cache
+
     def scoring_config(self) -> ScoringConfig:
+        cfg = self._scoring_config()
+        cfg.compress = self._compress_model(cfg)
+        return cfg
+
+    def _scoring_config(self) -> ScoringConfig:
         s = self.settings
         repo = self.settings_repo
         return ScoringConfig(

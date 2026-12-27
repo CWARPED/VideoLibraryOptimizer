@@ -162,7 +162,9 @@ async def list_all_files(
         d["category"] = _file_category(d)
         d["root"] = match_root(mf.path)
         files.append(d)
-    return {"files": files}
+    model = state.scoring_config().compress
+    # gain_samples: finished encodes the gains are calibrated on (0 = table only).
+    return {"files": files, "gain_samples": model.samples if model else 0}
 
 
 @router.get("/scans")

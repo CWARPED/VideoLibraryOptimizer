@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import ClassVar
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -152,6 +152,22 @@ CREATE TABLE IF NOT EXISTS encode_stat (
     concurrency   REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_encode_stat_codec ON encode_stat(codec, id);
+
+-- Measured compression of finished encodes, for size estimates.
+CREATE TABLE IF NOT EXISTS compress_stat (
+    id            INTEGER PRIMARY KEY,
+    job_id        INTEGER NOT NULL UNIQUE,
+    created_at    REAL NOT NULL,
+    codec         TEXT NOT NULL,
+    crf           INTEGER NOT NULL,
+    content_type  TEXT NOT NULL,
+    film          INTEGER NOT NULL,
+    grp           TEXT NOT NULL DEFAULT '',
+    height        INTEGER NOT NULL,
+    hdr           INTEGER NOT NULL DEFAULT 0,
+    src_bpp       REAL NOT NULL,
+    out_bpp       REAL NOT NULL
+);
 
 -- Login sessions (only a hash of the cookie token is stored).
 CREATE TABLE IF NOT EXISTS auth_session (
@@ -293,6 +309,40 @@ class Database:
         # model, see jobs/estimate.py).
         if old_version < 8:
             self._backfill_sample_kind()
+        # v9: output sizes are learnt from finished encodes (scoring/compress.py).
+        # Recover the measurements of the encodes already done and still in place.
+        if old_version < 9:
+            self._backfill_compress()
+
+    def _backfill_compress(self) -> None:
+        from ..scoring.compress import measure
+
+        rows = self._conn.execute(
+            "SELECT j.id, j.codec, j.crf, j.size_src_bytes, j.size_out_bytes, j.finished_at, "
+            "m.size_bytes, m.video_bitrate_bps, m.duration_s, m.width, m.height, m.fps, "
+            "m.is_hdr, m.content_type, m.kind, m.series_slug "
+            "FROM job j JOIN media_file m ON m.id = j.media_file_id "
+            "WHERE j.state = 'DONE' AND j.size_out_bytes > 0 ORDER BY j.finished_at, j.id"
+        ).fetchall()
+        for r in rows:
+            # The library row must still describe this job's output.
+            if abs(r["size_bytes"] - r["size_out_bytes"]) > 0.01 * r["size_out_bytes"]:
+                continue
+            m = measure(size_src=r["size_src_bytes"], size_out=r["size_out_bytes"],
+                        out_video_bps=r["video_bitrate_bps"], width=r["width"],
+                        height=r["height"], fps=r["fps"], duration_s=r["duration_s"])
+            if m is None:
+                continue
+            film = r["kind"] == "MOVIE"
+            self._conn.execute(
+                "INSERT OR IGNORE INTO compress_stat (job_id, created_at, codec, crf, "
+                "content_type, film, grp, height, hdr, src_bpp, out_bpp) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (r["id"], r["finished_at"] or 0.0, r["codec"], r["crf"],
+                 r["content_type"] or "live_action", int(film),
+                 "" if film else (r["series_slug"] or ""), r["height"] or 0,
+                 int(bool(r["is_hdr"])), m[0], m[1]),
+            )
 
     def _backfill_sample_kind(self) -> None:
         """Film/episode and series of the samples stored before v8, found
