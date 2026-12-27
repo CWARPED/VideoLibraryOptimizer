@@ -138,6 +138,7 @@ def media_to_dict(mf: MediaFile) -> dict[str, Any]:
         "title": c.title if c else None,
         "year": c.year if c else None,
         "series_title": c.series_title if c else None,
+        "series_slug": c.series_slug if c else None,
         "season": c.season if c else None,
         "episode": c.episode if c else None,
         "content_type": c.content_type if c else "live_action",

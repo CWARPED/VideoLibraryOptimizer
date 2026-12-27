@@ -98,6 +98,7 @@ const ICON_PATHS = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   fold: '<path d="m7 15 5-5 5 5"/>',
+  chart: '<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/>',
   broom: '<path d="M14 4 9 14M5 20l4-6 6 3-2 3z"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
@@ -150,6 +151,7 @@ const state = {
   sys: null,
   encOpen: false,        // phone: encode settings expanded in the selection bar
   // Library map (treemap) view
+  mapMode: LS.get("mapMode", "overview"),         // "overview" (volume.js) | "tree" (treemap)
   mapFiles: [],                                   // flat /api/files payload
   mapScans: [],                                   // persisted scan roots from /api/scans
   mapHidden: { scans: new Set(), cats: new Set() },
@@ -1964,11 +1966,12 @@ function mapRenderFilters() {
 }
 
 function renderMap() {
+  if (state.mapMode !== "tree") return renderVolume();   // volume.js
   const phone = isPhone();
   app.innerHTML = `
     <div class="page-head">
       <h2>${t("Carte")}</h2>
-      <div class="actions"><button class="btn ghost sm" id="map-reload">${icon("refresh")}${t("Recharger")}</button></div>
+      <div class="actions">${mapModeSeg()}<button class="btn ghost sm" id="map-reload">${icon("refresh")}${t("Recharger")}</button></div>
     </div>
     <div class="map-layout" id="map-layout">
       <aside class="panel map-side"><details ${phone ? "" : "open"}><summary>${icon("sliders")}${t("Filtres et légende")}</summary>
@@ -1991,6 +1994,7 @@ function renderMap() {
       </aside>
     </div>`;
 
+  mapBindModeSeg();
   document.getElementById("map-reload").addEventListener("click", async () => {
     state.mapLoaded = false;
     renderMap();
