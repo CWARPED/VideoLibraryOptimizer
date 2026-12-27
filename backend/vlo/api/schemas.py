@@ -49,6 +49,7 @@ class SettingsUpdate(BaseModel):
     gain_ref_gb: float | None = None
     min_overhead_ratio: float | None = None
     exclude_dolby_vision: bool | None = None
+    exclude_hdr10_plus: bool | None = None
     work_dir: str | None = None
     # Content-type detection
     tmdb_api_key: str | None = None
@@ -119,6 +120,8 @@ def exclusion_category(reason: str | None) -> str:
         return "unreadable"
     if r.startswith("dolby vision"):
         return "dolby_vision"
+    if r.startswith("hdr10+"):
+        return "hdr10_plus"
     if r.startswith(("already efficient", "no estimated gain")):
         return "efficient"
     return "other"
@@ -152,6 +155,7 @@ def media_to_dict(mf: MediaFile) -> dict[str, Any]:
         "vcodec": p.vcodec if p else None,
         "is_hdr": p.is_hdr if p else None,
         "is_dolby_vision": p.is_dolby_vision if p else None,
+        "is_hdr10_plus": p.is_hdr10_plus if p else None,
         "video_bitrate_bps": p.video_bitrate_bps if p else None,
         "n_audio": p.n_audio if p else None,
         "n_subs": p.n_subs if p else None,

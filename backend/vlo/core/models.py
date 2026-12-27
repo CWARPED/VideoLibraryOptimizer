@@ -58,6 +58,9 @@ class ProbeResult:
     color_transfer: str | None = None
     color_space: str | None = None
     raw_json: str = ""  # serialised audio/sub streams, for replaying the mapping
+    # HDR10+ dynamic metadata (per-scene tone mapping). None = not looked for yet:
+    # it only shows on decoded frames, which older scans did not read.
+    is_hdr10_plus: bool | None = None
 
     @property
     def n_audio(self) -> int:

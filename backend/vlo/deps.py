@@ -128,6 +128,7 @@ class AppState:
             gain_ref_gb=repo.get("gain_ref_gb", s.gain_ref_gb),
             min_overhead_ratio=repo.get("min_overhead_ratio", s.min_overhead_ratio),
             exclude_dolby_vision=repo.get("exclude_dolby_vision", s.exclude_dolby_vision),
+            exclude_hdr10_plus=repo.get("exclude_hdr10_plus", s.exclude_hdr10_plus),
         )
 
     def scoring_config_for(self, codec, profile_name: str) -> ScoringConfig:

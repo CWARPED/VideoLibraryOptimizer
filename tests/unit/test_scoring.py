@@ -166,3 +166,30 @@ def test_av1_estimates_more_gain_than_x265():
     av1 = compute_score(probe, MOVIE, ScoringConfig(rank_codec=Codec.SVTAV1, rank_crf=30))
     assert av1.est_gain_bytes > x265.est_gain_bytes
     assert av1.est_out_bytes < x265.est_out_bytes
+
+
+def _hdr10_plus_probe() -> ProbeResult:
+    p = make_probe(is_hdr=True)
+    p.is_hdr10_plus = True
+    return p
+
+
+def test_hdr10_plus_excluded_by_default():
+    # The per-scene metadata does not survive either encoder: such a file is
+    # left alone unless the user allows it.
+    r = compute_score(_hdr10_plus_probe(), MOVIE, CFG)
+    assert not r.is_candidate
+    assert r.excluded_reason == "HDR10+ (excluded by default)"
+
+
+def test_hdr10_plus_allowed_when_configured():
+    cfg = ScoringConfig(exclude_hdr10_plus=False)
+    r = compute_score(_hdr10_plus_probe(), MOVIE, cfg)
+    assert r.is_candidate
+
+
+def test_plain_hdr10_and_unchecked_files_stay_candidates():
+    for flag in (False, None):
+        p = make_probe(is_hdr=True)
+        p.is_hdr10_plus = flag
+        assert compute_score(p, MOVIE, CFG).is_candidate

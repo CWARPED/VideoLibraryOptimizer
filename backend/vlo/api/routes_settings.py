@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api", tags=["settings"])
 
 _SCORING_KEYS = (
     "weight_overhead", "weight_gain", "gain_ref_gb",
-    "min_overhead_ratio", "exclude_dolby_vision",
+    "min_overhead_ratio", "exclude_dolby_vision", "exclude_hdr10_plus",
 )
 _KV_KEYS = (
     "tmdb_api_key", "tmdb_enabled", "animation_keywords",
@@ -59,6 +59,7 @@ async def get_settings_endpoint(request: Request):
             "gain_ref_gb": repo.get("gain_ref_gb", s.gain_ref_gb),
             "min_overhead_ratio": repo.get("min_overhead_ratio", s.min_overhead_ratio),
             "exclude_dolby_vision": repo.get("exclude_dolby_vision", s.exclude_dolby_vision),
+            "exclude_hdr10_plus": repo.get("exclude_hdr10_plus", s.exclude_hdr10_plus),
         },
         "reference_bands": _bands_json(repo, "live_action"),
         "animation_bands": _bands_json(repo, "animation"),
