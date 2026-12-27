@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import ClassVar
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -240,6 +240,8 @@ class Database:
         ("job", "eight_bit", "INTEGER NOT NULL DEFAULT 0"),
         ("job", "src_mtime_ns", "INTEGER"),
         ("encode_stat", "src_bpp", "REAL NOT NULL DEFAULT 0"),
+        ("encode_stat", "film", "INTEGER NOT NULL DEFAULT -1"),
+        ("encode_stat", "grp", "TEXT NOT NULL DEFAULT ''"),
     ]
 
     def _migrate(self) -> None:
@@ -287,6 +289,37 @@ class Database:
         # a sample is matched to its job through the amount of picture encoded.
         if old_version < 7:
             self._backfill_sample_bpp()
+        # v8: samples also carry film/episode and their series (fitted speed
+        # model, see jobs/estimate.py).
+        if old_version < 8:
+            self._backfill_sample_kind()
+
+    def _backfill_sample_kind(self) -> None:
+        """Film/episode and series of the samples stored before v8, found
+        through the amount of picture encoded (unchanged by a re-encode)."""
+        from ..jobs.estimate import work_units
+
+        media = [
+            (work_units(r["width"], r["height"], r["fps"], r["duration_s"]), r)
+            for r in self._conn.execute(
+                "SELECT kind, series_slug, title, width, height, fps, duration_s, reencoded_at "
+                "FROM media_file WHERE duration_s > 0 AND kind IN ('MOVIE', 'EPISODE')"
+            ).fetchall()
+        ]
+        for row in self._conn.execute(
+            "SELECT id, units, height, created_at FROM encode_stat WHERE film < 0"
+        ).fetchall():
+            near = [m for u, m in media if m["height"] == row["height"]
+                    and abs(u - row["units"]) <= 0.004 * row["units"]]
+            done = [m for m in near if m["reencoded_at"]
+                    and abs(m["reencoded_at"] - row["created_at"]) < 3 * 86400]
+            keys = {(m["kind"], m["series_slug"] or "") for m in done or near}
+            if len(keys) == 1:      # one film, or episodes of a single series
+                kind, slug = keys.pop()
+                self._conn.execute(
+                    "UPDATE encode_stat SET film = ?, grp = ? WHERE id = ?",
+                    (1 if kind == "MOVIE" else 0, slug if kind == "EPISODE" else "", row["id"]),
+                )
 
     def _backfill_sample_bpp(self) -> None:
         from ..jobs.estimate import source_bpp, work_units
