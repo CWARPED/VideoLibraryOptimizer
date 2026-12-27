@@ -11,7 +11,7 @@ from .http import TIMEOUT_S, IntegrationError, join_url, request_json
 from .paths import folder_names, split_path
 
 Requester = Callable[..., Any]
-_LIST_TIMEOUT_S = 45.0
+_LIST_TIMEOUT_S = 90.0
 
 # kind -> (list endpoint, command name, id field of the command)
 _KINDS = {
@@ -45,7 +45,7 @@ class ArrClient:
 
     def _index(self) -> dict[str, int]:
         """Folder name (lower-case) of each series/movie -> its id."""
-        # The whole list: a Sonarr left idle took more than 10 s to answer once.
+        # The whole list (several MB): a Sonarr left idle took more than 10 s once.
         items = self._call("GET", _KINDS[self.kind][0], timeout=_LIST_TIMEOUT_S) or []
         out: dict[str, int] = {}
         for it in items:

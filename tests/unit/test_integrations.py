@@ -347,3 +347,49 @@ def test_jellyfin_sends_the_authorization_scheme_recent_servers_require():
     assert JellyfinClient("http://nas:8096", " k3y ", request).check() == "Nas"
     assert seen["Authorization"] == 'MediaBrowser Token="k3y"'
     assert seen["X-Emby-Token"] == "k3y"        # Emby still reads this one
+
+
+def test_a_program_that_does_not_answer_is_asked_again(monkeypatch):
+    from vlo.integrations import service as svc_mod
+    waits = []
+    monkeypatch.setattr(svc_mod.time, "sleep", waits.append)
+    calls = {"slow": 0, "refused": 0}
+
+    def slow():
+        calls["slow"] += 1
+        if calls["slow"] < 3:
+            raise IntegrationError("unreachable", "timed out")
+        return {"rescanned": 1}
+
+    def refused():
+        calls["refused"] += 1
+        raise IntegrationError("unauthorized", "HTTP 401")
+
+    out = IntegrationService._run_all({"sonarr": slow, "jellyfin": refused}, (20.0, 120.0))
+    assert out == {"sonarr": {"rescanned": 1}, "jellyfin": {"error": "unauthorized"}}
+    assert calls == {"slow": 3, "refused": 1} and waits == [20.0, 120.0]
+    # "Tester" answers at once: no retry without delays.
+    calls["slow"] = 0
+    assert IntegrationService._run_all({"sonarr": slow}) == {"sonarr": {"error": "unreachable"}}
+    assert calls["slow"] == 1
+
+
+@pytest.mark.asyncio
+async def test_files_replaced_during_a_refresh_are_not_forgotten():
+    import threading
+    cfg = {"sonarr_url": "http://nas:8989", "sonarr_api_key": "k"}
+    svc = IntegrationService(lambda k, d=None: cfg.get(k, d), debounce_s=0)
+    gate, batches = threading.Event(), []
+
+    def refresh(items):
+        batches.append([new for _, new, _ in items])
+        gate.wait(5)
+
+    svc.refresh_now = refresh
+    svc.file_replaced("/a/1.mkv", "/a/1.mkv", "episode")
+    while not batches:
+        await asyncio.sleep(0.01)
+    svc.file_replaced("/a/2.mkv", "/a/2.mkv", "episode")    # the first refresh is still running
+    gate.set()
+    await svc.drain()
+    assert batches == [["/a/1.mkv"], ["/a/2.mkv"]]

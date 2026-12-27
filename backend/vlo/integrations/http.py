@@ -8,7 +8,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-TIMEOUT_S = 10.0
+# Generous: a NAS waking its disks, or a Sonarr left idle, answers after
+# 10-20 s. A wrong address still fails at once (connection refused).
+TIMEOUT_S = 30.0
 _USER_AGENT = "VideoLibraryOptimizer"
 
 
