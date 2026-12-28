@@ -381,7 +381,15 @@ def build_app_state(settings: Settings | None = None) -> AppState:
                 {MediaKind.MOVIE: "movie", MediaKind.EPISODE: "episode"}.get(kind, ""),
             )
 
+    async def _source_incomplete(file_id: int) -> None:
+        # Re-probe the library file: its row now says "incomplete source" and
+        # the lists stop proposing it until a full copy replaces it.
+        mf = scan_repo.get_by_id(file_id)
+        if mf is not None:
+            await state.refresh_media_file(file_id, reencoded=mf.reencoded_at is not None)
+
     job_manager.on_replaced = _after_replace
+    job_manager.on_source_incomplete = _source_incomplete
     job_manager.on_event = state.integrations.notify_soon
     job_manager.activity_sampler = ActivitySampler().sample
     return state

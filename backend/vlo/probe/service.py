@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from ..core.models import ProbeResult
-from .ffprobe import run_ffprobe
+from .ffprobe import content_end_s, run_ffprobe
 from .parser import parse_probe
 
 
@@ -17,4 +17,7 @@ class ProbeService:
         if size is None:
             size = os.path.getsize(path)
         data = run_ffprobe(self._ffprobe, path)
-        return parse_probe(data, path, size)
+        probe = parse_probe(data, path, size)
+        if probe.duration_s > 0:
+            probe.content_end_s = content_end_s(self._ffprobe, path)
+        return probe

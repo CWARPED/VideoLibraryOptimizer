@@ -50,6 +50,60 @@ def run_ffprobe(ffprobe_bin: str, path: str, *, timeout: float = 120.0) -> dict[
         raise ProbeError(f"ffprobe returned invalid JSON for {path}") from exc
 
 
+# Demuxer messages of a file whose data stops before its announced end.
+_CUT_SHORT = re.compile(r"ended prematurely|partial file", re.IGNORECASE)
+
+
+def content_end_s(ffprobe_bin: str, path: str, *, timeout: float = 20.0) -> float:
+    """Where the video stops when the file is cut short, else -1.
+
+    A file cut short (interrupted download) still announces its full duration
+    in its header. Seeking to the end and reading the last packets of the
+    first video stream tells: the demuxer then reports the missing data
+    ("File ended prematurely") and the last packet gives the real end. Takes
+    under a second, even on the NAS.
+
+    Only a file the demuxer reports as cut short gets an end: on the library
+    (13,965 files) every video ending early without that report was complete
+    (longer audio or subtitles, wrong header duration). -1 = complete or
+    unknown (failure, timeout: a seek that falls back to reading the whole
+    file is given up).
+    """
+    cmd = [
+        ffprobe_bin, "-v", "error", "-hide_banner",
+        "-select_streams", "v:0",
+        "-read_intervals", "99999999%",
+        "-show_entries", "format=start_time:packet=pts_time,dts_time",
+        "-print_format", "json",
+        path,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, check=False,
+        )
+        data = json.loads(proc.stdout or "{}")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return -1.0
+    if not _CUT_SHORT.search(proc.stderr or ""):
+        return -1.0
+    times: list[float] = []
+    for pkt in data.get("packets") or []:
+        for key in ("pts_time", "dts_time"):
+            try:
+                times.append(float(pkt[key]))
+                break
+            except (KeyError, TypeError, ValueError):
+                continue
+    if not times:
+        return -1.0
+    try:
+        start = float((data.get("format") or {}).get("start_time") or 0.0)
+    except (TypeError, ValueError):
+        start = 0.0
+    return max(0.0, max(times) - start)
+
+
 # mov/mp4 demuxer debug line, one per edit-list entry (libavformat/mov.c).
 _EDIT = re.compile(r"Processing st: (\d+), edit list \d+ - media time: (-?\d+), duration: (\d+)")
 

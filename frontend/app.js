@@ -889,6 +889,7 @@ const EXCL_GROUPS = [
   { key: "user", label: t("Exclus par toi"), cls: "warn", hint: t("Plus proposés, même par le mode simple."), reinclude: true },
   { key: "no_gain", label: t("Sans gain à l'encodage"), cls: "bad", hint: t("Le fichier encodé était plus gros que l'original."), reinclude: true },
   { key: "reencoded", label: t("Déjà réencodés"), cls: "good", hint: t("Traités par l'application.") },
+  { key: "incomplete", label: t("Incomplets"), cls: "bad", hint: t("La vidéo s'arrête avant la fin (téléchargement interrompu ?) : à retélécharger.") },
   { key: "unreadable", label: t("Illisibles"), cls: "bad", hint: t("Fichier corrompu ou tronqué : à remplacer.") },
   { key: "dolby_vision", label: "Dolby Vision", cls: "hdr", hint: t("Exclus par défaut (réglable).") },
   { key: "efficient", label: t("Déjà efficaces"), cls: "", hint: t("Rien à gagner.") },
@@ -2599,6 +2600,9 @@ const FAILURE_PATTERNS = [
   [/local output missing|staged local copy missing/, () => t("Le fichier de travail a disparu."),
     t("Le dossier de travail a peut-être été vidé. Réessaie."), true],
   [/ffmpeg not found/, () => t("ffmpeg introuvable."), t("Vérifie ffmpeg dans les réglages."), true],
+  [/incomplete source: video ends at ([\d.]+)s of ([\d.]+)s/,
+    (x) => t("Source incomplète : la vidéo s'arrête à {end} sur {dur} annoncées.", { end: fmtClock(+x[1]), dur: fmtClock(+x[2]) }),
+    t("Le fichier de la bibliothèque est coupé (téléchargement interrompu ?). Retélécharge-le ; il n'est plus proposé d'ici là."), true],
 ];
 function explainFailure(j) {
   const raw = j.error_message || "";

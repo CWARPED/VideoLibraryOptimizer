@@ -121,6 +121,8 @@ i18nRegister("en", {
   "Traités par l'application.": "Processed by the app.",
   "Illisibles": "Unreadable",
   "Fichier corrompu ou tronqué : à remplacer.": "Corrupt or truncated file: replace it.",
+  "Incomplets": "Incomplete",
+  "La vidéo s'arrête avant la fin (téléchargement interrompu ?) : à retélécharger.": "The video stops before the end (interrupted download?): download it again.",
   "Exclus par défaut (réglable).": "Excluded by default (see settings).",
   "Déjà efficaces": "Already efficient",
   "Rien à gagner.": "Nothing to gain.",

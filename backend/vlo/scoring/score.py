@@ -108,7 +108,12 @@ def compute_score(
 
     # Exclusions (still computed so the UI can show why).
     excluded: str | None = None
-    if config.exclude_dolby_vision and probe.is_dolby_vision:
+    if probe.is_truncated:
+        # Interrupted download: the encode would be cut short and refused by
+        # the duration check after hours of work. Only a new copy helps.
+        excluded = (f"incomplete source: video ends at {probe.content_end_s:.0f} s "
+                    f"of {probe.duration_s:.0f} s")
+    elif config.exclude_dolby_vision and probe.is_dolby_vision:
         excluded = "Dolby Vision (excluded by default)"
     elif overhead_ratio < config.min_overhead_ratio:
         excluded = "already efficient"

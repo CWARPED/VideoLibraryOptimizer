@@ -59,14 +59,16 @@ class ScanRepo:
                     title, year, content_type, content_source, is_anime, reencoded_at,
                     duration_s, width,
                     height, fps, vcodec, pix_fmt, is_hdr,
-                    is_dolby_vision, video_bitrate_bps, overall_bitrate_bps, n_audio, n_subs,
+                    is_dolby_vision, content_end_s, video_bitrate_bps, overall_bitrate_bps,
+                    n_audio, n_subs,
                     probe_json, probed_at, bpp_real, bpp_target, overhead_ratio, est_out_bytes,
                     est_gain_bytes, score, excluded_reason, updated_at
                 ) VALUES (
                     :path, :size_bytes, :mtime, :kind, :series_slug, :series_title, :season,
                     :episode, :title, :year, :content_type, :content_source, :is_anime,
                     :reencoded_at, :duration_s, :width, :height, :fps, :vcodec,
-                    :pix_fmt, :is_hdr, :is_dolby_vision, :video_bitrate_bps, :overall_bitrate_bps,
+                    :pix_fmt, :is_hdr, :is_dolby_vision, :content_end_s, :video_bitrate_bps,
+                    :overall_bitrate_bps,
                     :n_audio, :n_subs, :probe_json, :probed_at, :bpp_real, :bpp_target,
                     :overhead_ratio, :est_out_bytes, :est_gain_bytes, :score, :excluded_reason,
                     :updated_at
@@ -82,6 +84,7 @@ class ScanRepo:
                     height=excluded.height, fps=excluded.fps, vcodec=excluded.vcodec,
                     pix_fmt=excluded.pix_fmt, is_hdr=excluded.is_hdr,
                     is_dolby_vision=excluded.is_dolby_vision,
+                    content_end_s=excluded.content_end_s,
                     video_bitrate_bps=excluded.video_bitrate_bps,
                     overall_bitrate_bps=excluded.overall_bitrate_bps, n_audio=excluded.n_audio,
                     n_subs=excluded.n_subs, probe_json=excluded.probe_json,
@@ -114,6 +117,7 @@ class ScanRepo:
                     "pix_fmt": p.pix_fmt if p else None,
                     "is_hdr": int(p.is_hdr) if p else None,
                     "is_dolby_vision": int(p.is_dolby_vision) if p else None,
+                    "content_end_s": p.content_end_s if p else None,
                     "video_bitrate_bps": p.video_bitrate_bps if p else None,
                     "overall_bitrate_bps": p.overall_bitrate_bps if p else None,
                     "n_audio": p.n_audio if p else None,
@@ -460,4 +464,5 @@ class ScanRepo:
             subs=subs,
             n_chapters=0,
             raw_json=raw,
+            content_end_s=row["content_end_s"],
         )

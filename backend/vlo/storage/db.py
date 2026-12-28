@@ -260,6 +260,8 @@ class Database:
         ("encode_stat", "grp", "TEXT NOT NULL DEFAULT ''"),
         # Set by the user (or after an encode that saved nothing): kept across scans.
         ("media_file", "user_excluded", "TEXT"),
+        # Where a cut-short file stops (NULL = not looked at, < 0 = complete/unknown).
+        ("media_file", "content_end_s", "REAL"),
     ]
 
     def _migrate(self) -> None:

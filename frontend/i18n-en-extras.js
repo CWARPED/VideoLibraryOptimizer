@@ -140,6 +140,8 @@ i18nRegister("en", {
   "Vérifie que le NAS est accessible, puis réessaie.": "Check that the NAS is reachable, then try again.",
   "exclu": "excluded",
   "ffmpeg introuvable.": "ffmpeg not found.",
+  "Source incomplète : la vidéo s'arrête à {end} sur {dur} annoncées.": "Incomplete source: the video stops at {end} of the {dur} announced.",
+  "Le fichier de la bibliothèque est coupé (téléchargement interrompu ?). Retélécharge-le ; il n'est plus proposé d'ici là.": "The library file is cut short (interrupted download?). Download it again; it is no longer proposed until then.",
   "ffmpeg s'est arrêté sur une erreur (code {code}).": "ffmpeg stopped on an error (code {code}).",
   "ffprobe n'a pas pu lire le fichier.": "ffprobe could not read the file.",
   "sans gain": "no gain",

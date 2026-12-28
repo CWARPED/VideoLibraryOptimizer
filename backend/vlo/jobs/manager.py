@@ -124,6 +124,9 @@ class JobManager:
         self._sendback_hold = False  # tests: keep CONFIRMED jobs waiting
         # Called after each replacement (re-probe/re-score the new file).
         self.on_replaced: Callable[[Job], Awaitable[None]] | None = None
+        # Called with the media id when a source turns out cut short (re-probe
+        # it so the lists stop proposing it).
+        self.on_source_incomplete: Callable[[int], Awaitable[None]] | None = None
         # Automation (jobs/automation.py): why the queue is held back right now
         # ("schedule" / "busy"), the encodes frozen for that reason, and the
         # user's "run now anyway" (lasts until the queue stops).
@@ -1123,6 +1126,17 @@ class JobManager:
             src_probe = await loop.run_in_executor(None, self._probe_path, str(local_src))
         except ProbeError as exc:
             raise EncodeError(f"could not probe local copy: {exc}") from exc
+        if src_probe.is_truncated:
+            # Cut-short source (interrupted download): the output would be
+            # refused by the duration check after the whole encode.
+            if self.on_source_incomplete is not None and job.media_file_id is not None:
+                try:
+                    await self.on_source_incomplete(job.media_file_id)
+                except Exception:
+                    logger.exception("job %s: could not refresh the incomplete source", job.id)
+            raise EncodeError(
+                f"incomplete source: video ends at {src_probe.content_end_s:.1f}s "
+                f"of {src_probe.duration_s:.1f}s")
         repeated = await loop.run_in_executor(
             None, has_repeated_edits, self._ffprobe, str(local_src))
         if repeated:

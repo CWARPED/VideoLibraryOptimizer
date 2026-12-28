@@ -128,6 +128,8 @@ def exclusion_category(reason: str | None) -> str:
         r.startswith(("probe failed", "scan error", "unreadable", "unknown bitrate"))
     ):
         return "unreadable"
+    if r.startswith("incomplete source"):
+        return "incomplete"
     if r.startswith("dolby vision"):
         return "dolby_vision"
     if r.startswith(("already efficient", "no estimated gain")):
