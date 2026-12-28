@@ -86,6 +86,7 @@ class JobManager:
         self.gain_check_at_s = gaincheck.CHECK_AT_S
         self.gain_min_duration_s = gaincheck.MIN_DURATION_S
         self.gain_poll_s = 5.0
+        self.gain_retry_s = 30.0
         self._jobs = jobs_repo
         self._trash = trash_repo or TrashRepo(jobs_repo._db)
         self._stats = EncodeStatsRepo(jobs_repo._db)
@@ -1462,6 +1463,11 @@ class JobManager:
                 logger.exception("job %s: gain check failed", job.id)
                 return
             if proj is None:
+                # The output's video may still sit in the muxer (sources whose
+                # audio runs ahead of their video): try again a bit later.
+                if done_s < max(3 * self.gain_check_at_s, 0.15 * (src.duration_s or 0.0)):
+                    await asyncio.sleep(self.gain_retry_s)
+                    continue
                 logger.info("job %s: gain check: could not measure, encode goes on", job.id)
                 return
             minimum = self._min_saving_pct()

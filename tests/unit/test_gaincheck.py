@@ -153,8 +153,29 @@ def test_progress_follows_the_video_frames():
 
 
 def test_the_check_clock_is_the_video_not_the_audio(tmp_path, db):
-    mgr, jobs_repo, scan_repo, _ = _setup(tmp_path, db, 0.5, FakeRunner())
+    mgr, _, _, _ = _setup(tmp_path, db, 0.5, FakeRunner())
     mgr._video_clock[1] = (25.0, 2747.0)
     mgr._on_progress(1, EncodeProgress(progress=0.97, out_time_s=2660.0, speed=0.3, eta_s=None,
                                        frame=17000))
     assert mgr._out_time[1] == pytest.approx(680.0)
+
+
+@pytest.mark.asyncio
+async def test_the_check_tries_again_when_the_output_is_not_readable_yet(tmp_path, db):
+    runner = SlowRunner()
+    mgr, jobs_repo, scan_repo, calls = _setup(tmp_path, db, 0.08, runner)
+    first = mgr._gain_measure
+
+    def late(src, out, until, probe):
+        calls.append(until)
+        return None if len(calls) < 3 else first(src, out, until, probe)
+
+    mgr._gain_measure, mgr.gain_retry_s = late, 0.01
+    src = _make_source(tmp_path)
+    mf = _persist_media(scan_repo, src)
+    await mgr.start()
+    job_id = jobs_repo.list(batch_id=mgr.enqueue([mf], Codec.X265, "Light"))[0].id
+    job = await _until_rest(jobs_repo, job_id)
+    assert job.state is JobState.FAILED and job.error_message.startswith("low gain")
+    assert len(calls) >= 4
+    await mgr.stop()
