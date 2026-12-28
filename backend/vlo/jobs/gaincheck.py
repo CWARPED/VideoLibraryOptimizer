@@ -27,23 +27,38 @@ class GainProjection:
     src_video_bytes: float  # source video, whole file
 
 
-def video_bytes_until(ffprobe_bin: str, path: str, until_s: float, *,
-                      timeout: float = 120.0) -> int | None:
-    """Bytes of the first video stream's packets up to ``until_s`` seconds."""
+def video_packets_until(ffprobe_bin: str, path: str, until_s: float, *,
+                        timeout: float = 120.0) -> tuple[int, float] | None:
+    """(bytes, last timestamp) of the first video stream's packets up to
+    ``until_s`` seconds."""
     cmd = [ffprobe_bin, "-v", "error", "-hide_banner", "-select_streams", "v:0",
-           "-read_intervals", f"%+{until_s:.3f}", "-show_entries", "packet=size",
+           "-read_intervals", f"%+{until_s:.3f}", "-show_entries", "packet=pts_time,dts_time,size",
            "-of", "csv=p=0", path]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    total = 0
+    total, last = 0, 0.0
     for line in proc.stdout.split():
-        line = line.strip().rstrip(",")
-        if line.isdigit():
-            total += int(line)
-    return total or None
+        parts = line.strip().split(",")
+        if len(parts) < 3 or not parts[2].isdigit():
+            continue
+        total += int(parts[2])
+        for t in parts[:2]:
+            try:
+                last = max(last, float(t))
+                break
+            except ValueError:
+                continue
+    return (total, last) if total else None
+
+
+def video_bytes_until(ffprobe_bin: str, path: str, until_s: float, *,
+                      timeout: float = 120.0) -> int | None:
+    """Bytes of the first video stream's packets up to ``until_s`` seconds."""
+    r = video_packets_until(ffprobe_bin, path, until_s, timeout=timeout)
+    return r[0] if r else None
 
 
 def source_video_bytes(src: ProbeResult) -> float:
@@ -68,9 +83,16 @@ def project(src: ProbeResult, src_bytes: int, out_bytes: int) -> GainProjection 
 
 def measure(ffprobe_bin: str, src_path: str, out_path: str, until_s: float,
             src: ProbeResult) -> GainProjection | None:
-    """Read both files up to ``until_s`` and project the saving (None = unknown)."""
-    out_b = video_bytes_until(ffprobe_bin, out_path, until_s)
-    src_b = video_bytes_until(ffprobe_bin, src_path, until_s)
-    if out_b is None or src_b is None:
+    """Read both files up to ``until_s`` and project the saving (None = unknown).
+    The source is read up to where the output's video really is (the encode
+    clock may run ahead with the audio)."""
+    out = video_packets_until(ffprobe_bin, out_path, until_s)
+    if out is None:
+        return None
+    out_b, out_end = out
+    if out_end < 30.0:
+        return None
+    src_b = video_bytes_until(ffprobe_bin, src_path, min(until_s, out_end))
+    if src_b is None:
         return None
     return project(src, src_b, out_b)

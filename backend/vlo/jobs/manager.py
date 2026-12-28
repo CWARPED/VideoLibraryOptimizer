@@ -79,6 +79,7 @@ class JobManager:
         # Early gain check (jobs/gaincheck.py): output seconds encoded per job,
         # and the jobs stopped because they would save too little.
         self._out_time: dict[int, float] = {}
+        self._video_clock: dict[int, tuple[float, float]] = {}  # job -> (fps, duration)
         self._low_gain: dict[int, gaincheck.GainProjection] = {}
         self._gain_measure = gain_measure or (
             lambda src, out, until, probe: gaincheck.measure(self._ffprobe, src, out, until, probe))
@@ -1190,6 +1191,7 @@ class JobManager:
         self._clock_start(job.id)
         logger.info("job %s: encoding -> %s", job.id, " ".join(args))
         self._out_time.pop(job.id, None)
+        self._video_clock[job.id] = (src_probe.fps or 0.0, src_probe.duration_s or 0.0)
         watch = None
         if self._gain_check_wanted(job, src_probe):
             watch = asyncio.create_task(
@@ -1209,6 +1211,7 @@ class JobManager:
             if watch is not None:
                 watch.cancel()
             self._out_time.pop(job.id, None)
+            self._video_clock.pop(job.id, None)
         if result.cancelled:
             low = self._low_gain.pop(job.id, None)
             if low is not None:
@@ -1702,6 +1705,13 @@ class JobManager:
 
     def _on_progress(self, job_id: int, p: EncodeProgress) -> None:
         self._sample_concurrency(job_id)
+        # Progress from the video frames encoded when known (out_time may run
+        # ahead with the audio of a badly interleaved source).
+        fps, duration = self._video_clock.get(job_id, (0.0, 0.0))
+        if p.frame and fps > 0 and duration > 0:
+            video_s = p.frame / fps
+            p = EncodeProgress(progress=max(0.0, min(1.0, video_s / duration)), out_time_s=video_s,
+                               speed=p.speed, eta_s=p.eta_s, frame=p.frame)
         self._out_time[job_id] = p.out_time_s
         # Emit on a >=0.5% change, or at least every 2s, so the bar/ETA stay live
         # on slow encodes (a long video crosses 0.5% only every few minutes).

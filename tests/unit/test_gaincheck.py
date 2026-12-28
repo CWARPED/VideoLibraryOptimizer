@@ -142,3 +142,19 @@ def test_video_bytes_read_on_a_file_still_being_written(tmp_path):
     assert out_b and src_b and out_b < src_b / 3
     whole = gaincheck.video_bytes_until(FFPROBE, str(full), 8.0)
     assert out_b == whole
+
+
+def test_progress_follows_the_video_frames():
+    # Doctor Who S05: out_time said 97 % while a quarter of the video was done.
+    from vlo.encode.runner import EncodeRunner
+    p = EncodeRunner._make_progress({"out_time_us": "2660000000", "frame": "17000",
+                                     "speed": "0.3x"}, 2747.0)
+    assert p.frame == 17000 and p.progress > 0.95
+
+
+def test_the_check_clock_is_the_video_not_the_audio(tmp_path, db):
+    mgr, jobs_repo, scan_repo, _ = _setup(tmp_path, db, 0.5, FakeRunner())
+    mgr._video_clock[1] = (25.0, 2747.0)
+    mgr._on_progress(1, EncodeProgress(progress=0.97, out_time_s=2660.0, speed=0.3, eta_s=None,
+                                       frame=17000))
+    assert mgr._out_time[1] == pytest.approx(680.0)

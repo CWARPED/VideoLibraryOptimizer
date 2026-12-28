@@ -27,6 +27,10 @@ class EncodeProgress:
     out_time_s: float
     speed: float | None  # e.g. 1.9 (from "1.9x")
     eta_s: float | None
+    # Video frames encoded. out_time follows the furthest stream muxed: with a
+    # source whose audio sits far ahead of its video in the file (Doctor Who
+    # S05 web releases), it reads 97 % while the video is a quarter done.
+    frame: int | None = None
 
 
 @dataclass(slots=True)
@@ -164,4 +168,9 @@ class EncodeRunner:
         if speed and speed > 0 and duration_s > 0:
             eta_s = max(0.0, (duration_s - out_time_s) / speed)
 
-        return EncodeProgress(progress=progress, out_time_s=out_time_s, speed=speed, eta_s=eta_s)
+        try:
+            frame = int(fields["frame"]) if "frame" in fields else None
+        except ValueError:
+            frame = None
+        return EncodeProgress(progress=progress, out_time_s=out_time_s, speed=speed, eta_s=eta_s,
+                              frame=frame)
