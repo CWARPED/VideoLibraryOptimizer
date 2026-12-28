@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from ..core.enums import Codec, MediaKind
 from ..core.models import Classification, ProbeResult, ScoreResult
-from .compress import CompressModel
+from .compress import CompressModel, season_key
 from .estimate import estimate_output_bytes
 from .reference import BASELINE_CRF, HDR_MULTIPLIER, bpp_target_for_height, expected_bpp_scale
 
@@ -86,7 +86,9 @@ def compute_score(
             crf=config.rank_crf if config.rank_crf is not None else BASELINE_CRF[codec],
             content_type=classification.content_type, film=film,
             group="" if film else (classification.series_slug or ""),
-            target=bpp_target, src_bpp=bpp_real,
+            target=bpp_target, src_bpp=bpp_real, src_codec=(probe.vcodec or "").lower(),
+            sub="" if film else season_key(classification.series_slug or "",
+                                           classification.season, probe.vcodec or ""),
         )
     def out_bytes(learnt_bpp: float | None) -> int:
         return estimate_output_bytes(

@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import ClassVar
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -263,6 +263,9 @@ class Database:
         ("media_file", "user_excluded", "TEXT"),
         # Where a cut-short file stops (NULL = not looked at, < 0 = complete/unknown).
         ("media_file", "content_end_s", "REAL"),
+        # Source codec and season of a size sample (scoring/compress.py).
+        ("compress_stat", "src_codec", "TEXT NOT NULL DEFAULT ''"),
+        ("compress_stat", "sub", "TEXT NOT NULL DEFAULT ''"),
     ]
 
     def _migrate(self) -> None:
@@ -326,6 +329,25 @@ class Database:
                 "WHERE reencoded_at IS NULL AND user_excluded IS NULL AND id IN ("
                 " SELECT media_file_id FROM job WHERE state = 'FAILED'"
                 " AND error_message LIKE 'validation failed:%size_gain%')"
+            )
+        # v11: size samples carry their source codec and season. The source is
+        # gone (replaced): its codec is read from the release name when it says.
+        if old_version < 11:
+            self._backfill_compress_codec()
+
+    def _backfill_compress_codec(self) -> None:
+        from ..scoring.compress import season_key
+        from ..scoring.names import codec_from_name
+
+        rows = self._conn.execute(
+            "SELECT cs.id, cs.grp, j.source_path, m.season FROM compress_stat cs "
+            "JOIN job j ON j.id = cs.job_id LEFT JOIN media_file m ON m.id = j.media_file_id"
+        ).fetchall()
+        for r in rows:
+            codec = codec_from_name(r["source_path"] or "")
+            self._conn.execute(
+                "UPDATE compress_stat SET src_codec = ?, sub = ? WHERE id = ?",
+                (codec, season_key(r["grp"] or "", r["season"], codec), r["id"]),
             )
 
     def _backfill_compress(self) -> None:

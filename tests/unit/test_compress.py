@@ -143,3 +143,29 @@ def test_a_video_bitrate_above_the_file_size_is_capped():
         rank_codec=Codec.X265, rank_crf=20, compress=fit_compress(_history(), _target)))
     assert r.bpp_real == pytest.approx(4e9 * 8 / (1920 * 1080 * 24 * 4840))
     assert 0 < r.est_gain_bytes < probe.size_bytes
+
+
+def test_a_season_from_an_efficient_source_gets_its_own_gap():
+    # Doctor Who: h264 seasons lose 80 % of their video, the x265 web season 8 %.
+    from vlo.scoring.compress import season_key
+    s5 = season_key("doctor-who", 5, "hevc")
+    s6 = season_key("doctor-who", 6, "h264")
+    h264 = [CompressSample("X265", 20, "live_action", False, "doctor-who", 1080, False,
+                           0.25, 0.05, "h264", s6)] * 3
+    hevc = [CompressSample("X265", 20, "live_action", False, "doctor-who", 1080, False,
+                           0.13, 0.12, "hevc", s5)]
+    m = fit_compress(_history() + h264 + hevc, _target)
+    one = m.video_bpp(codec=Codec.X265, crf=20, content_type="live_action", film=False,
+                      group="doctor-who", target=TARGET, src_bpp=0.13, src_codec="hevc", sub=s5)
+    assert one > 0.10                      # one finished episode is enough for its season
+    other = m.video_bpp(codec=Codec.X265, crf=20, content_type="live_action", film=False,
+                        group="doctor-who", target=TARGET, src_bpp=0.25, src_codec="h264", sub=s6)
+    assert other < 0.08                    # the h264 seasons keep their own figure
+
+
+def test_codec_named_in_a_release():
+    from vlo.scoring.names import codec_from_name
+    assert codec_from_name("/x/Doctor.Who.2005.S05E01.MULTi.1080p.WEB.x265-FW.mkv") == "hevc"
+    assert codec_from_name("Show.S01E01.1080p.WEB.H264-GRP.mkv") == "h264"
+    assert codec_from_name("Show - S01E01 - Title Bluray-1080p.mkv") == ""
+    assert codec_from_name("Film.2020.2160p.AV1.mkv") == "av1"

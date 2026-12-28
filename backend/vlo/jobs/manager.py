@@ -37,7 +37,7 @@ from ..encode.runner import EncodeProgress, EncodeRunner
 from ..encode.validate import validate_output
 from ..oscompat import long_path, resume_process, suspend_process
 from ..probe.ffprobe import has_repeated_edits
-from ..scoring.compress import CompressSample, measure
+from ..scoring.compress import CompressSample, measure, season_key
 from ..storage import repo_trash
 from ..storage.repo_compress import CompressStatsRepo
 from ..storage.repo_jobs import JobsRepo
@@ -1406,11 +1406,20 @@ class JobManager:
                     fps=src.fps, duration_s=src.duration_s)
         if m is None:
             return
+        self._add_compress_sample(job, src, m[0], m[1])
+
+    def _add_compress_sample(self, job: Job, src: ProbeResult, src_bpp: float,
+                             out_bpp: float) -> None:
+        assert job.id is not None
         film, group = self._film_group(job)
+        mf = self._scan.get_by_id(job.media_file_id) if job.media_file_id else None
+        season = mf.classification.season if mf and mf.classification else None
+        codec = (src.vcodec or "").lower()
         self._compress.add(job.id, CompressSample(
             codec=job.codec.value, crf=job.crf, content_type=self._content_type(job),
             film=film, group=group, height=src.height or 0, hdr=bool(src.is_hdr),
-            src_bpp=m[0], out_bpp=m[1],
+            src_bpp=src_bpp, out_bpp=out_bpp, src_codec=codec,
+            sub=season_key(group, season, codec) if not film else "",
         ), self._now())
 
     def _estimator_for(self, samples: list[est.Sample]) -> est.Estimator:

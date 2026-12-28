@@ -17,10 +17,10 @@ class CompressStatsRepo:
         with self._db.lock:
             self._db.conn.execute(
                 "INSERT OR REPLACE INTO compress_stat (job_id, created_at, codec, crf, "
-                "content_type, film, grp, height, hdr, src_bpp, out_bpp) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "content_type, film, grp, height, hdr, src_bpp, out_bpp, src_codec, sub) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job_id, now, s.codec, s.crf, s.content_type, int(s.film), s.group, s.height,
-                 int(s.hdr), s.src_bpp, s.out_bpp),
+                 int(s.hdr), s.src_bpp, s.out_bpp, s.src_codec, s.sub),
             )
             self._db.conn.execute(
                 "DELETE FROM compress_stat WHERE id <= (SELECT MAX(id) FROM compress_stat) - ?",
@@ -39,9 +39,10 @@ class CompressStatsRepo:
         """Every sample, oldest first."""
         with self._db.lock:
             rows = self._db.conn.execute(
-                "SELECT codec, crf, content_type, film, grp, height, hdr, src_bpp, out_bpp "
-                "FROM compress_stat ORDER BY created_at, id"
+                "SELECT codec, crf, content_type, film, grp, height, hdr, src_bpp, out_bpp, "
+                "src_codec, sub FROM compress_stat ORDER BY created_at, id"
             ).fetchall()
         return [CompressSample(r["codec"], r["crf"], r["content_type"], bool(r["film"]),
                                r["grp"] or "", r["height"], bool(r["hdr"]), r["src_bpp"],
-                               r["out_bpp"]) for r in rows]
+                               r["out_bpp"], r["src_codec"] or "", r["sub"] or "")
+                for r in rows]
