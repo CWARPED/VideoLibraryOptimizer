@@ -27,11 +27,16 @@ from ..config import Settings
 from ..core.enums import Codec, JobState, MediaKind
 from ..core.errors import DiskSpaceError, EncodeError, ProbeError
 from ..core.models import Job, MediaFile, ProbeResult
-from ..encode.ffmpeg_cmd import build_encode_command, build_subtitle_mux_command
+from ..encode.ffmpeg_cmd import (
+    build_encode_command,
+    build_subtitle_mux_command,
+    source_input_options,
+)
 from ..encode.profiles import params_for, resolve_encode_params
 from ..encode.runner import EncodeProgress, EncodeRunner
 from ..encode.validate import validate_output
 from ..oscompat import long_path, resume_process, suspend_process
+from ..probe.ffprobe import has_repeated_edits
 from ..scoring.compress import CompressSample, measure
 from ..storage import repo_trash
 from ..storage.repo_compress import CompressStatsRepo
@@ -604,10 +609,13 @@ class JobManager:
         self._wake.set()
 
     def retry_all(self) -> int:
-        """Retry every stopped or cancelled job (not failures). Returns the count."""
+        """Retry every stopped or cancelled job (not failures, not excluded files).
+        Returns the count."""
         n = 0
+        excluded = self._scan.user_excluded_ids()
         for job in self._jobs.list():
-            if job.state in (JobState.STOPPED, JobState.CANCELLED):
+            if job.state in (JobState.STOPPED, JobState.CANCELLED) \
+                    and job.media_file_id not in excluded:
                 try:
                     self.retry(job.id)  # type: ignore[arg-type]
                     n += 1
@@ -1115,6 +1123,12 @@ class JobManager:
             src_probe = await loop.run_in_executor(None, self._probe_path, str(local_src))
         except ProbeError as exc:
             raise EncodeError(f"could not probe local copy: {exc}") from exc
+        repeated = await loop.run_in_executor(
+            None, has_repeated_edits, self._ffprobe, str(local_src))
+        if repeated:
+            logger.warning("job %s: source edit list repeats a segment; "
+                           "reading each frame once (-advanced_editlist 0)", job.id)
+        in_opts = source_input_options(repeated_edits=repeated)
 
         # Encode. Phase 1 muxes video + audio only (no subtitles): muxing sparse
         # PGS subtitles with the slow encoder in one pass truncates the video.
@@ -1136,6 +1150,7 @@ class JobManager:
             probe=src_probe,
             title=title,
             eight_bit=job.eight_bit,
+            input_options=in_opts,
             **self._codec_param_kwarg(job.codec, params),
         )
         self._set_state(job.id, JobState.ENCODING, out_path_local=str(out_local))
@@ -1170,6 +1185,7 @@ class JobManager:
                 source_path=str(local_src),
                 output_path=str(out_local),
                 probe=src_probe,
+                source_options=in_opts,
             )
             logger.info("job %s: adding subtitles -> %s", job.id, " ".join(mux_args))
             try:
@@ -1231,6 +1247,10 @@ class JobManager:
         if not report.ok:
             failed = [c.name for c in report.checks if not c.passed]
             logger.warning("job %s: validation failed (%s)", job.id, ", ".join(failed))
+            if "size_gain" in failed and job.media_file_id is not None:
+                # Bigger than the original: stop proposing it (the simple mode
+                # queued such a file again). "Réinclure" undoes it.
+                self._scan.set_user_excluded([job.media_file_id], "no_gain")
             self._cleanup_workdir(job)
             self._set_state(
                 job.id, JobState.FAILED,

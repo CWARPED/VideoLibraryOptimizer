@@ -371,6 +371,12 @@ tr.dim td, .mcard.dim { opacity: .55; }
 .check { padding: 3px 9px; border-radius: 6px; background: var(--panel-2); }
 .check.ok::before { content: "✓ "; color: var(--good); }
 .check.ko::before { content: "✗ "; color: var(--bad); }
+.err-box.rich { white-space: normal; max-height: none; }
+.err-lines { margin: 6px 0 0; padding-left: 18px; }
+.err-hint { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+.err-tech { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.err-tech summary { cursor: pointer; padding: 4px 0; }
+.err-tech pre { white-space: pre-wrap; word-break: break-word; max-height: 14em; overflow: auto; background: var(--panel-2); padding: 8px; border-radius: var(--radius-sm); margin: 4px 0 0; }
 .err-box { background: var(--bad-soft); color: var(--bad); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 12.5px; word-break: break-word; white-space: pre-wrap; max-height: 9em; overflow: auto; }
 
 /* ---------- menu (overflow actions) ------------------------------------ */
@@ -402,6 +408,10 @@ tr.dim td, .mcard.dim { opacity: .55; }
 /* ---------- misc -------------------------------------------------------- */
 .excl-row { padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .excl-row:last-child { border-bottom: 0; }
+#excluded-panel .season { scroll-margin-top: 76px; }
+.excl-row.with-act { display: flex; align-items: center; gap: 10px; }
+.excl-row .excl-txt { flex: 1; min-width: 0; }
+.excl-row .btn { flex-shrink: 0; }
 .excl-row .name { font-weight: 500; word-break: break-word; }
 .excl-row .path { color: var(--muted); font-size: 12px; word-break: break-all; }
 
@@ -418,6 +428,7 @@ tr.dim td, .mcard.dim { opacity: .55; }
   max-width: min(92vw, 520px); text-align: center; animation: toast-in .18s ease;
 }
 .toast.bad { border-color: var(--bad); color: #ffd6dd; }
+.toast-act { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 4px 6px; margin-left: 6px; }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
 .kv { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }

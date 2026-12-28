@@ -147,3 +147,71 @@ def test_encode_and_decodecheck_run_on_selector_event_loop(tmp_path):
         loop.close()
     # Progress callbacks were marshalled to the loop and ran.
     assert progresses and progresses[-1] >= 0.9
+
+
+def _boxes(buf: bytes, start: int, end: int):
+    i = start
+    while i < end:
+        size = int.from_bytes(buf[i:i + 4], "big")
+        yield i, size, buf[i + 4:i + 8]
+        i += size
+
+
+def _repeat_first_edit(path: Path) -> None:
+    """Rewrite the video track's edit list with its entry twice, like the
+    mp4creator files (moov at the end, so no chunk offset moves)."""
+    data = bytearray(path.read_bytes())
+    chain = []  # (offset, size) of moov > trak > edts > elst
+    lo, hi = 0, len(data)
+    for name in (b"moov", b"trak", b"edts", b"elst"):
+        off, size, _ = next(b for b in _boxes(data, lo, hi) if b[2] == name)
+        chain.append(off)
+        lo, hi = off + 8, off + size
+    elst = chain[-1]
+    assert data[elst + 8] == 0  # version 0: 12-byte entries
+    count = int.from_bytes(data[elst + 12:elst + 16], "big")
+    entry = data[elst + 16:elst + 28]
+    data[elst + 12:elst + 16] = (count + 1).to_bytes(4, "big")
+    data[elst + 16 + 12 * count:elst + 16 + 12 * count] = entry
+    for off in chain:
+        size = int.from_bytes(data[off:off + 4], "big")
+        data[off:off + 4] = (size + 12).to_bytes(4, "big")
+    path.write_bytes(bytes(data))
+
+
+def _make_repeated_source(dir_: Path) -> Path:
+    src = dir_ / "linea.mp4"
+    subprocess.run([
+        FFMPEG, "-y", "-hide_banner", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25:duration=10",
+        "-f", "lavfi", "-i", "sine=duration=10", "-c:v", "mpeg4", "-c:a", "aac",
+        "-use_editlist", "1", "-shortest", str(src),
+    ], check=True, capture_output=True)
+    _repeat_first_edit(src)
+    return src
+
+
+@requires_ffmpeg
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _has_encoder("libx265"), reason="libx265 not available")
+async def test_repeated_edit_list_is_encoded_once(tmp_path):
+    """A source whose edit list plays the video twice comes out at its real length."""
+    from vlo.encode.ffmpeg_cmd import source_input_options
+    from vlo.probe.ffprobe import has_repeated_edits
+
+    src = _make_repeated_source(tmp_path)
+    assert has_repeated_edits(FFPROBE, str(src))
+    probe = ProbeService(FFPROBE).probe(str(src))
+
+    async def encode(opts, out):
+        args = build_encode_command(ffmpeg_bin=FFMPEG, input_path=str(src), output_path=str(out),
+                                    codec=Codec.X265, crf=30, preset="ultrafast", probe=probe,
+                                    input_options=opts)
+        await EncodeRunner().run(args, duration_s=probe.duration_s)
+        return ProbeService(FFPROBE).probe(str(out))
+
+    doubled = await encode([], tmp_path / "plain.mkv")
+    assert doubled.duration_s > probe.duration_s * 1.5  # the bug: video read twice
+    fixed = await encode(source_input_options(repeated_edits=True), tmp_path / "fixed.mkv")
+    report = validate_output(probe, fixed, codec=Codec.X265)
+    assert [c.name for c in report.checks if not c.passed] in ([], ["size_gain"])
+    assert abs(fixed.duration_s - probe.duration_s) < 0.2

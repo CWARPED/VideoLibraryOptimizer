@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import ClassVar
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -258,6 +258,8 @@ class Database:
         ("encode_stat", "src_bpp", "REAL NOT NULL DEFAULT 0"),
         ("encode_stat", "film", "INTEGER NOT NULL DEFAULT -1"),
         ("encode_stat", "grp", "TEXT NOT NULL DEFAULT ''"),
+        # Set by the user (or after an encode that saved nothing): kept across scans.
+        ("media_file", "user_excluded", "TEXT"),
     ]
 
     def _migrate(self) -> None:
@@ -313,6 +315,15 @@ class Database:
         # Recover the measurements of the encodes already done and still in place.
         if old_version < 9:
             self._backfill_compress()
+        # v10: a file whose encode came out bigger than the original is no
+        # longer proposed (it was queued again by the simple mode).
+        if old_version < 10:
+            self._conn.execute(
+                "UPDATE media_file SET user_excluded = 'no_gain' "
+                "WHERE reencoded_at IS NULL AND user_excluded IS NULL AND id IN ("
+                " SELECT media_file_id FROM job WHERE state = 'FAILED'"
+                " AND error_message LIKE 'validation failed:%size_gain%')"
+            )
 
     def _backfill_compress(self) -> None:
         from ..scoring.compress import measure

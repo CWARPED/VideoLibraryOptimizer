@@ -18,7 +18,13 @@ from ..core.enums import Codec, MediaKind
 from ..core.models import MediaFile
 from ..scoring.score import compute_score
 from .common import get_state
-from .schemas import ContentTypeUpdate, PlanRequest, exclusion_category, media_to_dict
+from .schemas import (
+    ContentTypeUpdate,
+    ExcludeRequest,
+    PlanRequest,
+    exclusion_category,
+    media_to_dict,
+)
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -36,6 +42,30 @@ def pending_media_ids(state) -> set[int]:
     }
 
 
+def selection_media(repo, sel) -> list[MediaFile]:
+    """Files named by a selection: ``file_ids``, a series (``series_slug``,
+    optionally one ``season``) or several whole series (``series_slugs``)."""
+    media: list[MediaFile] = []
+    if sel.file_ids:
+        for fid in sel.file_ids:
+            mf = repo.get_by_id(fid)
+            if mf is not None:
+                media.append(mf)
+    elif sel.series_slug is not None:
+        if sel.season is not None:
+            media = repo.list_season_episodes(sel.series_slug, sel.season)
+        else:
+            media = repo.list_episodes(sel.series_slug)
+    elif sel.series_slugs:
+        for slug in sel.series_slugs:
+            media += sorted(
+                repo.list_episodes(slug),
+                key=lambda m: ((m.classification.season or 0) if m.classification else 0,
+                               (m.classification.episode or 0) if m.classification else 0),
+            )
+    return media
+
+
 def _annotate_queue(summary: list[dict], state, *, adjust: bool = True) -> None:
     """Add n_queued per series. With ``adjust``, n_candidates / est_gain_bytes
     drop the files already queued (\"à traiter\" = still to enqueue)."""
@@ -48,7 +78,7 @@ def _annotate_queue(summary: list[dict], state, *, adjust: bool = True) -> None:
         if not slug:
             continue
         queued[slug] += 1
-        if mf.reencoded_at is None and (mf.score is None or mf.score.excluded_reason is None):
+        if mf.is_candidate:
             queued_cand[slug] += 1
             queued_gain[slug] += mf.score.est_gain_bytes if mf.score else 0
     for s in summary:
@@ -103,8 +133,7 @@ async def list_movies(
         movies = state.scan_repo.list_movies(only_candidates=False)
         _rescore(state, movies, cd, profile)
         if only_candidates:
-            movies = [m for m in movies if m.score and m.score.excluded_reason is None
-                      and m.reencoded_at is None]
+            movies = [m for m in movies if m.score and m.is_candidate]
         movies.sort(key=lambda m: (m.score.score if m.score else 0), reverse=True)
         movies = movies[offset:None if limit is None else offset + limit]
     else:
@@ -182,15 +211,32 @@ async def list_excluded(request: Request):
         if mf.reencoded_at is not None:
             reason, category = "déjà réencodé par l'application", "reencoded"
         else:
-            reason = mf.score.excluded_reason if mf.score else None
+            reason = mf.excluded_reason
             category = exclusion_category(reason)
         out.append({
+            "id": mf.id,
+            "user_excluded": mf.user_excluded,
             "filename": media_to_dict(mf)["filename"],
             "path": mf.path,
             "reason": reason,
             "category": category,
         })
     return {"excluded": out}
+
+
+@router.post("/media/exclude")
+async def exclude_media(req: ExcludeRequest, request: Request):
+    """Take files out of the proposals (``excluded``) or put them back. Files
+    already re-encoded are left alone; queued jobs are not touched."""
+    repo = get_state(request).scan_repo
+    media = selection_media(repo, req)
+    if req.excluded:
+        # Only what is proposed now: files the scoring already skips keep their reason.
+        ids = [m.id for m in media if m.is_candidate]
+    else:
+        ids = [m.id for m in media if m.user_excluded is not None]
+    repo.set_user_excluded(ids, "manual" if req.excluded else None)
+    return {"ok": True, "count": len(ids), "file_ids": ids}
 
 
 @router.get("/series")
@@ -219,8 +265,7 @@ async def list_series(
     samples = state.job_manager.samples()
     summary = []
     for slug, eps in by_slug.items():
-        candidates = [e for e in eps if e.score and e.score.excluded_reason is None
-                      and e.reencoded_at is None and e.id not in pending]
+        candidates = [e for e in eps if e.score and e.is_candidate and e.id not in pending]
         title = next((e.classification.series_title for e in eps if e.classification), slug)
         is_animation = any(
             e.classification and e.classification.content_type == "animation" for e in eps
@@ -259,8 +304,7 @@ async def plan_encodes(req: PlanRequest, request: Request):
              *state.scan_repo.list_all_episodes()]
     _rescore(state, media, req.codec, profile)
     pending = pending_media_ids(state)
-    eligible = [m for m in media if m.score and m.score.excluded_reason is None
-                and m.reencoded_at is None and m.id not in pending]
+    eligible = [m for m in media if m.score and m.is_candidate and m.id not in pending]
     try:
         plan = state.job_manager.plan(eligible, req.codec, profile, req.budget_s)
     except ValueError as exc:

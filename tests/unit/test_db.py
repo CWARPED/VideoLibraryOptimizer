@@ -68,3 +68,28 @@ def test_existing_db_gains_new_profiles_without_overwriting(tmp_path):
         assert rows["Archive"] == 15                   # user edit preserved (INSERT OR IGNORE)
     finally:
         db2.close()
+
+
+def test_migration_v8_excludes_files_whose_encode_saved_nothing(tmp_path):
+    path = tmp_path / "vlo.db"
+    db = Database(path)
+    try:
+        for i, p in enumerate(("/l/flow.mkv", "/l/other.mkv", "/l/ok.mkv"), 1):
+            db.conn.execute("INSERT INTO media_file (id, path, size_bytes, mtime) VALUES (?, ?, 1, 1)",
+                            (i, p))
+        for mid, msg in ((1, "validation failed: size_gain"),
+                         (2, "validation failed: duration, audio_complete")):
+            db.conn.execute(
+                "INSERT INTO job (media_file_id, source_path, codec, profile_name, crf, preset,"
+                " state, error_message) VALUES (?, 'x', 'X265', 'Light', 20, 'slow', 'FAILED', ?)",
+                (mid, msg))
+        db.conn.execute("UPDATE schema_version SET version = 7")
+        db.conn.commit()
+    finally:
+        db.close()
+    db2 = Database(path)
+    try:
+        rows = dict(db2.conn.execute("SELECT id, user_excluded FROM media_file").fetchall())
+        assert rows == {1: "no_gain", 2: None, 3: None}
+    finally:
+        db2.close()
