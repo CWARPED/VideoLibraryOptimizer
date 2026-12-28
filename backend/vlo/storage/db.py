@@ -266,6 +266,7 @@ class Database:
         # Source codec and season of a size sample (scoring/compress.py).
         ("compress_stat", "src_codec", "TEXT NOT NULL DEFAULT ''"),
         ("compress_stat", "sub", "TEXT NOT NULL DEFAULT ''"),
+        ("job", "gain_check", "INTEGER NOT NULL DEFAULT 1"),
     ]
 
     def _migrate(self) -> None:

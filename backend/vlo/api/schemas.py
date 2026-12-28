@@ -82,6 +82,7 @@ class SettingsUpdate(BaseModel):
     language: Literal["fr", "en"] | None = None
     # Automation: replace without asking, time window, pause while the PC is in use.
     auto_confirm: bool | None = None
+    min_saving_pct: float | None = Field(default=None, ge=0, le=90)
     schedule_enabled: bool | None = None
     schedule_start: str | None = Field(default=None, pattern=r"^([01]?\d|2[0-3]):[0-5]\d$")
     schedule_end: str | None = Field(default=None, pattern=r"^([01]?\d|2[0-3]):[0-5]\d$")

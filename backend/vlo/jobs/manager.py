@@ -46,7 +46,7 @@ from ..storage.repo_settings import SettingsRepo
 from ..storage.repo_stats import EncodeStatsRepo
 from ..storage.repo_trash import TrashRepo
 from ..ws.broadcaster import Broadcaster
-from . import automation, pipeline, planner
+from . import automation, gaincheck, pipeline, planner
 from . import estimate as est
 from .diskspace import ensure_space
 
@@ -72,8 +72,19 @@ class JobManager:
         audio_end_check: AudioEndFn | None = None,
         now_fn: Callable[[], float] | None = None,
         trash_repo: TrashRepo | None = None,
+        gain_measure: Callable[[str, str, float, ProbeResult],
+                               gaincheck.GainProjection | None] | None = None,
     ) -> None:
         self._settings = settings
+        # Early gain check (jobs/gaincheck.py): output seconds encoded per job,
+        # and the jobs stopped because they would save too little.
+        self._out_time: dict[int, float] = {}
+        self._low_gain: dict[int, gaincheck.GainProjection] = {}
+        self._gain_measure = gain_measure or (
+            lambda src, out, until, probe: gaincheck.measure(self._ffprobe, src, out, until, probe))
+        self.gain_check_at_s = gaincheck.CHECK_AT_S
+        self.gain_min_duration_s = gaincheck.MIN_DURATION_S
+        self.gain_poll_s = 5.0
         self._jobs = jobs_repo
         self._trash = trash_repo or TrashRepo(jobs_repo._db)
         self._stats = EncodeStatsRepo(jobs_repo._db)
@@ -592,8 +603,10 @@ class JobManager:
         self._cleanup_workdir(job)
         self._set_state(job_id, JobState.STOPPED, progress=0.0, speed=None, eta_s=None)
 
-    def retry(self, job_id: int) -> None:
-        """Put a stopped/cancelled/failed job back in the queue (from scratch)."""
+    def retry(self, job_id: int, *, force: bool = False) -> None:
+        """Put a stopped/cancelled/failed job back in the queue (from scratch).
+        ``force``: encode it whole even if the gain check finds it weak (the
+        file is proposed again too)."""
         job = self._jobs.get(job_id)
         if job is None or job.state not in self.RETRYABLE:
             raise ValueError("seul un job arrêté, annulé ou en échec peut être relancé")
@@ -604,10 +617,15 @@ class JobManager:
         if not Path(job.source_path).exists():
             raise ValueError("fichier source introuvable")
         self._cleanup_workdir(job)
+        if force and job.media_file_id is not None:
+            mf = self._scan.get_by_id(job.media_file_id)
+            if mf is not None and mf.user_excluded == "no_gain":
+                self._scan.set_user_excluded([job.media_file_id], None)
         self._set_state(
             job_id, JobState.QUEUED, progress=0.0, speed=None, eta_s=None,
             error_message=None, validation_json=None, out_path_local=None, work_dir=None,
             size_out_bytes=None, gain_bytes=None, started_at=None, finished_at=None,
+            **({"gain_check": 0} if force else {}),
         )
         self._wake.set()
 
@@ -1171,6 +1189,11 @@ class JobManager:
         self._model_s[job.id] = self._job_seconds(job, src_probe)
         self._clock_start(job.id)
         logger.info("job %s: encoding -> %s", job.id, " ".join(args))
+        self._out_time.pop(job.id, None)
+        watch = None
+        if self._gain_check_wanted(job, src_probe):
+            watch = asyncio.create_task(
+                self._gain_watch(job, src_probe, local_src, enc_target, cancel_event))
         try:
             result = await self._runner.run(
                 args,
@@ -1183,7 +1206,14 @@ class JobManager:
             raise EncodeError(f"ffmpeg not found ({self._ffmpeg}): {exc}") from exc
         finally:
             self._pids.pop(job.id, None)  # pid is stale once the encode returns
+            if watch is not None:
+                watch.cancel()
+            self._out_time.pop(job.id, None)
         if result.cancelled:
+            low = self._low_gain.pop(job.id, None)
+            if low is not None:
+                self._end_low_gain(job, src_probe, low)
+                return
             self._end_cancelled(job)
             return
         if not enc_target.exists():
@@ -1397,6 +1427,66 @@ class JobManager:
         ), self._now())
         logger.info("job %s: encoded in %.0f s of active time (x%.1f in parallel)",
                     job.id, active, conc)
+
+    # --- early gain check ------------------------------------------------
+    def _min_saving_pct(self) -> float:
+        try:
+            return float(self._cfg_repo.get("min_saving_pct", gaincheck.DEFAULT_MIN_SAVING_PCT))
+        except (TypeError, ValueError):
+            return gaincheck.DEFAULT_MIN_SAVING_PCT
+
+    def _gain_check_wanted(self, job: Job, src: ProbeResult) -> bool:
+        return (job.gain_check and self._min_saving_pct() > 0
+                and src.duration_s >= self.gain_min_duration_s)
+
+    async def _gain_watch(self, job: Job, src: ProbeResult, src_path: Path, out_path: Path,
+                          cancel_event: threading.Event) -> None:
+        """Once a few minutes are encoded, project the saving; stop the encode
+        when it is under the minimum (a weak file costs minutes, not hours)."""
+        assert job.id is not None
+        loop = asyncio.get_running_loop()
+        while not cancel_event.is_set():
+            await asyncio.sleep(self.gain_poll_s)
+            done_s = self._out_time.get(job.id, 0.0)
+            if done_s < self.gain_check_at_s:
+                continue
+            # The last seconds may still sit in the muxer: compare a bit less.
+            until = max(1.0, done_s - 10.0)
+            try:
+                proj = await loop.run_in_executor(
+                    None, self._gain_measure, str(src_path), str(out_path), until, src)
+            except Exception:
+                logger.exception("job %s: gain check failed", job.id)
+                return
+            if proj is None:
+                logger.info("job %s: gain check: could not measure, encode goes on", job.id)
+                return
+            minimum = self._min_saving_pct()
+            logger.info("job %s: gain check at %.0f s: video kept %.0f %%, projected saving "
+                        "%.0f %% (minimum %.0f %%)", job.id, until, 100 * proj.video_ratio,
+                        100 * proj.saving, minimum)
+            if proj.saving * 100 < minimum and not cancel_event.is_set():
+                self._low_gain[job.id] = proj
+                cancel_event.set()
+            return
+
+    def _end_low_gain(self, job: Job, src: ProbeResult, proj: gaincheck.GainProjection) -> None:
+        """Stopped early: the file would have saved too little. Its measure
+        feeds the size estimates (the rest of its season drops in the lists)."""
+        assert job.id is not None
+        pixels = (src.width or 0) * (src.height or 0) * (src.fps or 0.0) * (src.duration_s or 0.0)
+        if pixels > 0 and proj.src_video_bytes > 0:
+            src_bpp = proj.src_video_bytes * 8.0 / pixels
+            self._add_compress_sample(job, src, src_bpp, src_bpp * proj.video_ratio)
+        if job.media_file_id is not None:
+            self._scan.set_user_excluded([job.media_file_id], "no_gain")
+        self._cleanup_workdir(job)
+        msg = (f"low gain: projected saving {round(proj.saving * 100)}% "
+               f"(minimum {round(self._min_saving_pct())}%)")
+        logger.warning("job %s: stopped early, %s", job.id, msg)
+        self._set_state(job.id, JobState.FAILED, error_message=msg, finished_at=self._now(),
+                        progress=0.0, speed=None, eta_s=None)
+        self._count_failure(job, msg)
 
     def _record_compression(self, job: Job, src: ProbeResult, out: ProbeResult) -> None:
         """Store how much this encode really shrank its video (size estimates)."""
@@ -1612,6 +1702,7 @@ class JobManager:
 
     def _on_progress(self, job_id: int, p: EncodeProgress) -> None:
         self._sample_concurrency(job_id)
+        self._out_time[job_id] = p.out_time_s
         # Emit on a >=0.5% change, or at least every 2s, so the bar/ETA stay live
         # on slow encodes (a long video crosses 0.5% only every few minutes).
         last = self._last_progress.get(job_id, -1.0)

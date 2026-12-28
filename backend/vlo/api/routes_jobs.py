@@ -118,9 +118,9 @@ async def stop_job(job_id: int, request: Request):
 
 
 @router.post("/jobs/{job_id}/retry")
-async def retry_job(job_id: int, request: Request):
+async def retry_job(job_id: int, request: Request, force: bool = False):
     try:
-        get_state(request).job_manager.retry(job_id)
+        get_state(request).job_manager.retry(job_id, force=force)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True}

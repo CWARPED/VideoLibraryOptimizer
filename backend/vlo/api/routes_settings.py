@@ -13,6 +13,7 @@ from .. import ffmpeg_dist
 from ..config import BUNDLED_FFMPEG_DIR
 from ..core.models import EncodeProfile
 from ..integrations import service as integration_service
+from ..jobs.gaincheck import DEFAULT_MIN_SAVING_PCT
 from ..metadata.keywords import DEFAULT_ANIMATION_KEYWORDS
 from ..metadata.tmdb import TmdbClient
 from ..oscompat import FFMPEG_DOWNLOAD_SUPPORTED, exe_name, ffmpeg_install_hint, platform_name
@@ -30,7 +31,7 @@ _KV_KEYS = (
     "max_parallel_encodes", "filename_tag", "rewrite_codec_tags",
     "scan_workers", "trash_days", "copy_to_work", "onboarding_done",
     "language", "auto_confirm", "schedule_enabled", "schedule_start", "schedule_end",
-    "pause_when_busy", "busy_sensitivity",
+    "pause_when_busy", "busy_sensitivity", "min_saving_pct",
     *integration_service.KEYS, *integration_service.BOOL_KEYS,
 )
 
@@ -74,6 +75,7 @@ async def get_settings_endpoint(request: Request):
             "rewrite_codec_tags": repo.get("rewrite_codec_tags", s.rewrite_codec_tags),
             "scan_workers": repo.get("scan_workers", s.scan_workers),
             "copy_to_work": repo.get("copy_to_work", s.copy_to_work),
+            "min_saving_pct": repo.get("min_saving_pct", DEFAULT_MIN_SAVING_PCT),
         },
         "trash_days": repo.get("trash_days", s.trash_days),
         "language": repo.get("language", None),

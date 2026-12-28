@@ -887,7 +887,7 @@ function renderScanProgress() {
 
 const EXCL_GROUPS = [
   { key: "user", label: t("Exclus par toi"), cls: "warn", hint: t("Plus proposés, même par le mode simple."), reinclude: true },
-  { key: "no_gain", label: t("Sans gain à l'encodage"), cls: "bad", hint: t("Le fichier encodé était plus gros que l'original."), reinclude: true },
+  { key: "no_gain", label: t("Sans gain à l'encodage"), cls: "bad", hint: t("L'encodage ne gagnait presque rien (ou grossissait le fichier)."), reinclude: true },
   { key: "reencoded", label: t("Déjà réencodés"), cls: "good", hint: t("Traités par l'application.") },
   { key: "incomplete", label: t("Incomplets"), cls: "bad", hint: t("La vidéo s'arrête avant la fin (téléchargement interrompu ?) : à retélécharger.") },
   { key: "unreadable", label: t("Illisibles"), cls: "bad", hint: t("Fichier corrompu ou tronqué : à remplacer.") },
@@ -1178,7 +1178,7 @@ async function encodeMovies() {
 function episodeStateBadge(e) {
   if (e.reencoded) return `<span class="chip good" title="${t("Déjà réencodé par l'application")}">✓ ${t("réencodé")}</span>`;
   if (e.in_queue) return `<span class="chip hdr" title="${t("Déjà dans la file d'attente")}">${t("en file")}</span>`;
-  if (e.user_excluded === "no_gain") return `<span class="chip bad" title="${t("Le fichier encodé était plus gros que l'original.")}">${t("sans gain")}</span>`;
+  if (e.user_excluded === "no_gain") return `<span class="chip bad" title="${t("L'encodage ne gagnait presque rien (ou grossissait le fichier).")}">${t("sans gain")}</span>`;
   if (e.user_excluded) return `<span class="chip warn" title="${t("Exclu par toi")}">${t("exclu")}</span>`;
   if (e.excluded_reason) return `<span class="chip" title="${esc(e.excluded_reason)}">${t("ignoré")}</span>`;
   return `<span class="chip warn">${t("à traiter")}</span>`;
@@ -2481,7 +2481,10 @@ function jobCard(j) {
     actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Relancer")}</button>`;
   } else if (j.state === "FAILED") {
     body = failureBlock(j);
-    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Réessayer")}</button>`
+    const lowGain = /^low gain:/.test(j.error_message || "");
+    actions = (lowGain
+      ? `<button class="btn ghost sm" data-act="force">${icon("refresh")}${t("Encoder quand même")}</button>`
+      : `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Réessayer")}</button>`)
       + (j.media_file_id == null ? "" : j.media_excluded
         ? `<button class="btn ghost sm" data-act="include">${icon("undo")}${t("Réinclure")}</button>`
         : `<button class="btn ghost sm" data-act="exclude">${icon("x")}${t("Exclure")}</button>`);
@@ -2601,6 +2604,9 @@ const FAILURE_PATTERNS = [
   [/local output missing|staged local copy missing/, () => t("Le fichier de travail a disparu."),
     t("Le dossier de travail a peut-être été vidé. Réessaie."), true],
   [/ffmpeg not found/, () => t("ffmpeg introuvable."), t("Vérifie ffmpeg dans les réglages."), true],
+  [/low gain: projected saving (-?\d+)% \(minimum (\d+)%\)/,
+    (x) => t("Gain trop faible : environ {p} % de place gagnée (minimum {m} %).", { p: x[1], m: x[2] }),
+    t("Arrêté après quelques minutes plutôt qu'au bout de plusieurs heures. « Encoder quand même » le traite en entier."), true],
   [/incomplete source: video ends at ([\d.]+)s of ([\d.]+)s/,
     (x) => t("Source incomplète : la vidéo s'arrête à {end} sur {dur} annoncées.", { end: fmtClock(+x[1]), dur: fmtClock(+x[2]) }),
     t("Le fichier de la bibliothèque est coupé (téléchargement interrompu ?). Retélécharge-le ; il n'est plus proposé d'ici là."), true],
@@ -2653,6 +2659,12 @@ async function jobAction(id, act) {
     return;
   }
   try {
+    if (act === "force") {
+      await api(`/api/jobs/${id}/retry?force=true`, { method: "POST" });
+      toast(t("Remis dans la file, encodé en entier"));
+      fetchJobs();
+      return;
+    }
     if (act === "forcestop") {
       if (!confirm(t("Arrêter cet encodage ? La progression est perdue ; tu pourras le relancer ou l'annuler."))) return;
       await api(`/api/jobs/${id}/stop`, { method: "POST" });
@@ -3085,7 +3097,9 @@ async function renderSettings() {
         <label class="field"><span>${t("Encodages simultanés")}</span>${num("set-par", enc.max_parallel_encodes, 'min="1" step="1"')}</label>
         <label class="field"><span>${t("Analyses simultanées (scan)")}</span>${num("set-scan-workers", enc.scan_workers ?? 8, 'min="1" max="32" step="1"')}</label>
         <label class="field"><span>${t("Tag ajouté au nom")}</span><input type="text" id="set-tag" value="${esc(enc.filename_tag || "")}" placeholder="${t("vide = aucun")}"></label>
+        <label class="field"><span>${t("Gain minimum (%)")}</span>${num("set-min-saving", enc.min_saving_pct ?? 15, 'min="0" max="90" step="1"')}</label>
       </div>
+      <div class="section-hint" style="margin:-2px 0 8px">${t("Après 3 minutes encodées, un fichier qui gagnerait moins est arrêté et n'est plus proposé (0 = jamais).")}</div>
       <label class="check-line"><input type="checkbox" id="set-rw" ${enc.rewrite_codec_tags ? "checked" : ""}> <span>${t("Renommer le codec dans le nom")} <span class="muted">(x264 → x265)</span></span></label>
       <label class="check-line"><input type="checkbox" id="set-copy" ${enc.copy_to_work !== false ? "checked" : ""}> <span>${t("Copier dans le dossier de travail avant l'encodage")}</span></label>
       <div class="section-hint" style="margin:-2px 0 8px 30px">${t("Conseillé pour une bibliothèque sur NAS ou réseau. Décoche si elle est sur un disque de ce PC : l'encodage lit directement l'original (pas de copie, moins de place utilisée).")}</div>
@@ -3230,6 +3244,7 @@ async function renderSettings() {
       filename_tag: document.getElementById("set-tag").value,
       rewrite_codec_tags: document.getElementById("set-rw").checked,
       copy_to_work: document.getElementById("set-copy").checked,
+      min_saving_pct: (() => { const v = parseFloat(document.getElementById("set-min-saving").value); return Number.isFinite(v) && v >= 0 ? Math.min(v, 90) : 15; })(),
     }, t("Encodage enregistré"));
   });
   document.getElementById("set-bands-save").addEventListener("click", () => save({

@@ -193,6 +193,9 @@ class Job:
     crf: int
     preset: str
     eight_bit: bool = False  # encode video 8-bit instead of the default 10-bit (per-job)
+    # Stop the encode a few minutes in when it would save too little
+    # (jobs/gaincheck.py). Off when the user asked to encode anyway.
+    gain_check: bool = True
     state: JobState = JobState.QUEUED
     progress: float = 0.0
     speed: str | None = None
