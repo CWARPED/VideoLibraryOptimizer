@@ -24,6 +24,7 @@ class ScoringConfig:
     gain_ref_gb: float = 10.0
     min_overhead_ratio: float = 1.1
     exclude_dolby_vision: bool = True
+    exclude_hdr10_plus: bool = True
     # Codec+CRF the estimate is computed for; None -> baseline (representative) estimate.
     rank_codec: Codec | None = None
     rank_crf: int | None = None
@@ -115,6 +116,10 @@ def compute_score(
                     f"of {probe.duration_s:.0f} s")
     elif config.exclude_dolby_vision and probe.is_dolby_vision:
         excluded = "Dolby Vision (excluded by default)"
+    elif config.exclude_hdr10_plus and probe.is_hdr10_plus:
+        # Neither encoder path keeps the per-scene metadata: the file would
+        # silently fall back to plain HDR10.
+        excluded = "HDR10+ (excluded by default)"
     elif overhead_ratio < config.min_overhead_ratio:
         excluded = "already efficient"
     elif table_gain <= 0:

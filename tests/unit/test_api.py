@@ -195,6 +195,7 @@ def test_exclusion_category():
     assert exclusion_category("unreadable video stream") == "unreadable"
     assert exclusion_category("unknown bitrate/resolution") == "unreadable"
     assert exclusion_category("Dolby Vision (excluded by default)") == "dolby_vision"
+    assert exclusion_category("HDR10+ (excluded by default)") == "hdr10_plus"
     assert exclusion_category("already efficient") == "efficient"
     assert exclusion_category("no estimated gain") == "efficient"
     assert exclusion_category(None) == "other"

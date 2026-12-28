@@ -64,6 +64,9 @@ class ProbeResult:
     color_transfer: str | None = None
     color_space: str | None = None
     raw_json: str = ""  # serialised audio/sub streams, for replaying the mapping
+    # HDR10+ dynamic metadata (per-scene tone mapping). None = not looked for yet:
+    # it only shows on decoded frames, which older scans did not read.
+    is_hdr10_plus: bool | None = None
     # Where the video stops when the file is cut short (interrupted download).
     # None = not looked at (rows scanned before this check), negative = complete
     # or unknown.

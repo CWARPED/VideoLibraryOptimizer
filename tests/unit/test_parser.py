@@ -146,3 +146,76 @@ def test_mp4_mov_text_subtitle():
     p = parse_probe(data, "X.mp4", 750_000_000)
     assert p.subs[0].codec == "mov_text"
     assert p.n_subs == 1
+
+
+# --- HDR10+ (frame side data, read by a second ffprobe call) ---------------
+def _fake_ffprobe(monkeypatch, stdout: str, calls: list | None = None):
+    import subprocess
+
+    from vlo.probe import ffprobe
+
+    def run(cmd, **kwargs):
+        if calls is not None:
+            calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(ffprobe.subprocess, "run", run)
+
+
+def test_hdr10_plus_found_in_frame_side_data(monkeypatch):
+    import json
+
+    from vlo.probe.ffprobe import has_hdr10_plus
+
+    frames = {"frames": [{"side_data_list": [
+        {"side_data_type": "Mastering display metadata"},
+        {"side_data_type": "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"},
+    ]}]}
+    calls: list = []
+    _fake_ffprobe(monkeypatch, json.dumps(frames), calls)
+    assert has_hdr10_plus("ffprobe", "X.mkv") is True
+    assert "-show_frames" in calls[0] and "-read_intervals" in calls[0]
+
+
+def test_plain_hdr10_frames_are_not_hdr10_plus(monkeypatch):
+    import json
+
+    from vlo.probe.ffprobe import has_hdr10_plus
+
+    frames = {"frames": [{"side_data_list": [
+        {"side_data_type": "Mastering display metadata"},
+        {"side_data_type": "Content light level metadata"},
+    ]}, {}]}
+    _fake_ffprobe(monkeypatch, json.dumps(frames))
+    assert has_hdr10_plus("ffprobe", "X.mkv") is False
+
+
+def test_hdr10_plus_look_never_fails_a_probe(monkeypatch):
+    from vlo.probe.ffprobe import has_hdr10_plus
+
+    _fake_ffprobe(monkeypatch, "not json")
+    assert has_hdr10_plus("ffprobe", "X.mkv") is False
+    assert has_hdr10_plus("ffprobe-absent-for-this-test", "X.mkv") is False
+
+
+def test_probe_service_only_looks_for_hdr10_plus_on_pq_video(monkeypatch):
+    from vlo.probe import service
+
+    looked: list[str] = []
+
+    def fake_look(_bin, path):
+        looked.append(path)
+        return True
+
+    sdr = _mkv_two_audio()
+    pq = _mkv_two_audio()
+    pq["streams"][0]["color_transfer"] = "smpte2084"
+    pq["streams"][0]["color_primaries"] = "bt2020"
+    monkeypatch.setattr(service, "has_hdr10_plus", fake_look)
+    monkeypatch.setattr(service, "run_ffprobe", lambda _bin, path: pq if path == "PQ.mkv" else sdr)
+    svc = service.ProbeService("ffprobe")
+
+    assert svc.probe("SDR.mkv", 1_000).is_hdr10_plus is False
+    assert looked == []
+    assert svc.probe("PQ.mkv", 1_000).is_hdr10_plus is True
+    assert looked == ["PQ.mkv"]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from ..core.models import ProbeResult
-from .ffprobe import content_end_s, run_ffprobe
+from .ffprobe import content_end_s, has_hdr10_plus, run_ffprobe
 from .parser import parse_probe
 
 
@@ -20,4 +20,7 @@ class ProbeService:
         probe = parse_probe(data, path, size)
         if probe.duration_s > 0:
             probe.content_end_s = content_end_s(self._ffprobe, path)
+        # HDR10+ rides on PQ video only; one more (short) ffprobe for those files.
+        is_pq = (probe.color_transfer or "").lower() == "smpte2084"
+        probe.is_hdr10_plus = is_pq and has_hdr10_plus(self._ffprobe, path)
         return probe

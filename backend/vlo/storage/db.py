@@ -252,6 +252,7 @@ class Database:
         ("media_file", "content_source", "TEXT"),
         ("media_file", "is_anime", "INTEGER DEFAULT 0"),
         ("media_file", "reencoded_at", "REAL"),
+        ("media_file", "is_hdr10_plus", "INTEGER"),
         ("reference_bpp", "content_type", "TEXT NOT NULL DEFAULT 'live_action'"),
         ("job", "eight_bit", "INTEGER NOT NULL DEFAULT 0"),
         ("job", "src_mtime_ns", "INTEGER"),

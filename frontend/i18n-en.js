@@ -448,6 +448,8 @@ i18nRegister("en", {
   "Gain de référence (Go)": "Reference saving (GB)",
   "Surdébit minimum": "Minimum overhead",
   "Exclure le Dolby Vision": "Exclude Dolby Vision",
+  "Exclure le HDR10+": "Exclude HDR10+",
+  "(perdu au réencodage)": "(lost when re-encoding)",
   "(recommandé)": "(recommended)",
   "Pris en compte au prochain scan.": "Applied at the next scan.",
   "Détection animation / anime": "Animation / anime detection",

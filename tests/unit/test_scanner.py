@@ -324,3 +324,37 @@ def test_parallel_scan_survives_probe_errors(tmp_path: Path, db, clock):
     )
     assert result.done == 3
     assert result.errors == 3
+
+
+def test_hdr_file_scanned_before_hdr10_plus_detection_is_probed_again(tmp_path: Path, db, clock):
+    """An HDR row whose HDR10+ state is unknown (older scan) is not "fresh"."""
+    _make_library(tmp_path)
+    repo = ScanRepo(db)
+    state = {"flag": None, "probes": 0}
+
+    def hdr_probe(path: str, size: int) -> ProbeResult:
+        state["probes"] += 1
+        p = _probe_ok(path, size)
+        p.is_hdr = True
+        p.is_hdr10_plus = state["flag"]
+        return p
+
+    svc = ScanService(repo, hdr_probe, _score_ok, clock)
+    svc.scan(str(tmp_path))            # as an older version stored them: unknown
+    assert state["probes"] == 3
+
+    state["flag"] = True
+    second = svc.scan(str(tmp_path))   # unknown -> looked at again
+    assert second.probed == 3
+    assert all(m.probe.is_hdr10_plus is True for m in repo.list_all())
+
+    third = svc.scan(str(tmp_path))    # known -> cached like any other file
+    assert third.cached == 3 and state["probes"] == 6
+
+
+def test_sdr_file_without_hdr10_plus_state_stays_cached(tmp_path: Path, db, clock):
+    _make_library(tmp_path)
+    repo = ScanRepo(db)
+    svc = ScanService(repo, _probe_ok, _score_ok, clock)   # is_hdr10_plus left unknown
+    svc.scan(str(tmp_path))
+    assert svc.scan(str(tmp_path)).cached == 3

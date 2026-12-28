@@ -892,6 +892,7 @@ const EXCL_GROUPS = [
   { key: "incomplete", label: t("Incomplets"), cls: "bad", hint: t("La vidéo s'arrête avant la fin (téléchargement interrompu ?) : à retélécharger.") },
   { key: "unreadable", label: t("Illisibles"), cls: "bad", hint: t("Fichier corrompu ou tronqué : à remplacer.") },
   { key: "dolby_vision", label: "Dolby Vision", cls: "hdr", hint: t("Exclus par défaut (réglable).") },
+  { key: "hdr10_plus", label: "HDR10+", cls: "hdr", hint: t("Exclus par défaut (réglable).") },
   { key: "efficient", label: t("Déjà efficaces"), cls: "", hint: t("Rien à gagner.") },
   { key: "other", label: t("Autres"), cls: "" },
 ];
@@ -1056,7 +1057,7 @@ function renderMovies() {
   const maxGain = ms.reduce((a, m) => Math.max(a, m.est_gain_bytes || 0), 0);
   const allSel = ms.length > 0 && ms.every(m => state.selMovies.has(m.id));
   const ar = (k) => sortArrow(state.movieSort, k);
-  const hdr = (m) => m.is_hdr ? '<span class="chip hdr">HDR</span>' : "";
+  const hdr = (m) => m.is_hdr ? `<span class="chip hdr">${m.is_hdr10_plus ? "HDR10+" : "HDR"}</span>` : "";
 
   let list;
   if (isPhone()) {
@@ -2003,7 +2004,7 @@ function mapRenderFileDetail(el, f) {
     ${row(t("Codec"), esc(f.vcodec || "—"))}
     ${row(t("Résolution"), fmtRes(f.width, f.height))}
     ${row(t("Durée"), fmtDur(f.duration_s))}
-    ${f.is_hdr ? row("HDR", t("oui")) : ""}
+    ${f.is_hdr ? row("HDR", f.is_hdr10_plus ? "HDR10+" : t("oui")) : ""}
     ${f.root ? row(t("Scan"), esc(f.root)) : ""}
     ${f.category === "candidate" && f.id != null ? `
       <button class="btn" id="map-encode" style="margin-top:12px;width:100%">
@@ -3132,6 +3133,7 @@ async function renderSettings() {
         <label class="field"><span>${t("Surdébit minimum")}</span>${num("set-mo", sc.min_overhead_ratio, 'step="0.1"')}</label>
       </div>
       <label class="check-line"><input type="checkbox" id="set-dv" ${sc.exclude_dolby_vision ? "checked" : ""}> <span>${t("Exclure le Dolby Vision")} <span class="muted">${t("(recommandé)")}</span></span></label>
+      <label class="check-line"><input type="checkbox" id="set-hp" ${sc.exclude_hdr10_plus !== false ? "checked" : ""}> <span>${t("Exclure le HDR10+")} <span class="muted">${t("(perdu au réencodage)")}</span></span></label>
       <div class="row" style="margin-top:10px"><button class="btn" id="set-save">${t("Enregistrer")}</button>
       <span class="muted small">${t("Pris en compte au prochain scan.")}</span></div>
     </div>
@@ -3209,6 +3211,7 @@ async function renderSettings() {
     gain_ref_gb: +document.getElementById("set-gr").value,
     min_overhead_ratio: +document.getElementById("set-mo").value,
     exclude_dolby_vision: document.getElementById("set-dv").checked,
+    exclude_hdr10_plus: document.getElementById("set-hp").checked,
   }, t("Score enregistré")));
   document.getElementById("set-cd-save").addEventListener("click", () => {
     const kws = document.getElementById("set-kw").value.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
