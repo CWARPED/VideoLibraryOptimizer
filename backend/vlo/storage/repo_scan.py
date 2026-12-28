@@ -44,6 +44,8 @@ class ScanRepo:
             and existing.size_bytes == size_bytes
             and abs(existing.mtime - mtime) < 1e-6
             and existing.probe is not None
+            # HDR files probed before HDR10+ was looked for are probed again.
+            and not (existing.probe.is_hdr and existing.probe.is_hdr10_plus is None)
         )
 
     def upsert(self, mf: MediaFile, now: float) -> int:
@@ -59,14 +61,16 @@ class ScanRepo:
                     title, year, content_type, content_source, is_anime, reencoded_at,
                     duration_s, width,
                     height, fps, vcodec, pix_fmt, is_hdr,
-                    is_dolby_vision, video_bitrate_bps, overall_bitrate_bps, n_audio, n_subs,
+                    is_dolby_vision, is_hdr10_plus, content_end_s, video_bitrate_bps, overall_bitrate_bps,
+                    n_audio, n_subs,
                     probe_json, probed_at, bpp_real, bpp_target, overhead_ratio, est_out_bytes,
                     est_gain_bytes, score, excluded_reason, updated_at
                 ) VALUES (
                     :path, :size_bytes, :mtime, :kind, :series_slug, :series_title, :season,
                     :episode, :title, :year, :content_type, :content_source, :is_anime,
                     :reencoded_at, :duration_s, :width, :height, :fps, :vcodec,
-                    :pix_fmt, :is_hdr, :is_dolby_vision, :video_bitrate_bps, :overall_bitrate_bps,
+                    :pix_fmt, :is_hdr, :is_dolby_vision, :is_hdr10_plus, :content_end_s, :video_bitrate_bps,
+                    :overall_bitrate_bps,
                     :n_audio, :n_subs, :probe_json, :probed_at, :bpp_real, :bpp_target,
                     :overhead_ratio, :est_out_bytes, :est_gain_bytes, :score, :excluded_reason,
                     :updated_at
@@ -82,6 +86,8 @@ class ScanRepo:
                     height=excluded.height, fps=excluded.fps, vcodec=excluded.vcodec,
                     pix_fmt=excluded.pix_fmt, is_hdr=excluded.is_hdr,
                     is_dolby_vision=excluded.is_dolby_vision,
+                    is_hdr10_plus=excluded.is_hdr10_plus,
+                    content_end_s=excluded.content_end_s,
                     video_bitrate_bps=excluded.video_bitrate_bps,
                     overall_bitrate_bps=excluded.overall_bitrate_bps, n_audio=excluded.n_audio,
                     n_subs=excluded.n_subs, probe_json=excluded.probe_json,
@@ -114,6 +120,10 @@ class ScanRepo:
                     "pix_fmt": p.pix_fmt if p else None,
                     "is_hdr": int(p.is_hdr) if p else None,
                     "is_dolby_vision": int(p.is_dolby_vision) if p else None,
+                    "is_hdr10_plus": (
+                        int(p.is_hdr10_plus) if p and p.is_hdr10_plus is not None else None
+                    ),
+                    "content_end_s": p.content_end_s if p else None,
                     "video_bitrate_bps": p.video_bitrate_bps if p else None,
                     "overall_bitrate_bps": p.overall_bitrate_bps if p else None,
                     "n_audio": p.n_audio if p else None,
@@ -153,6 +163,24 @@ class ScanRepo:
             )
             self._db.conn.commit()
 
+    def user_excluded_ids(self) -> set[int]:
+        with self._db.lock:
+            rows = self._db.conn.execute(
+                "SELECT id FROM media_file WHERE user_excluded IS NOT NULL").fetchall()
+        return {r["id"] for r in rows}
+
+    def set_user_excluded(self, file_ids: list[int], code: str | None) -> int:
+        """Exclude (``code`` = "manual" / "no_gain") or re-include (None) files."""
+        if not file_ids:
+            return 0
+        with self._db.lock:
+            cur = self._db.conn.executemany(
+                "UPDATE media_file SET user_excluded = ? WHERE id = ?",
+                [(code, fid) for fid in file_ids],
+            )
+            self._db.conn.commit()
+        return cur.rowcount
+
     def set_content_type(
         self, file_id: int, content_type: str, *, is_anime: bool = False, source: str = "manual"
     ) -> None:
@@ -170,7 +198,8 @@ class ScanRepo:
         clause = "WHERE kind = ?"
         params: list[Any] = [MediaKind.MOVIE.value]
         if only_candidates:
-            clause += " AND excluded_reason IS NULL AND reencoded_at IS NULL"
+            clause += (" AND excluded_reason IS NULL AND user_excluded IS NULL"
+                       " AND reencoded_at IS NULL")
         with self._db.lock:
             rows = self._db.conn.execute(
                 f"SELECT * FROM media_file {clause} "
@@ -186,9 +215,11 @@ class ScanRepo:
                 """
                 SELECT series_slug, MAX(series_title) AS series_title,
                        COUNT(*) AS n_episodes,
-                       SUM(CASE WHEN excluded_reason IS NULL AND reencoded_at IS NULL
+                       SUM(CASE WHEN excluded_reason IS NULL AND user_excluded IS NULL
+                                 AND reencoded_at IS NULL
                                 THEN 1 ELSE 0 END) AS n_candidates,
-                       COALESCE(SUM(CASE WHEN excluded_reason IS NULL AND reencoded_at IS NULL
+                       COALESCE(SUM(CASE WHEN excluded_reason IS NULL AND user_excluded IS NULL
+                                 AND reencoded_at IS NULL
                                 THEN est_gain_bytes ELSE 0 END), 0) AS est_gain_bytes,
                        MAX(score) AS top_score,
                        SUM(CASE WHEN reencoded_at IS NOT NULL THEN 1 ELSE 0 END) AS n_done,
@@ -215,7 +246,8 @@ class ScanRepo:
         with self._db.lock:
             rows = self._db.conn.execute(
                 "SELECT * FROM media_file "
-                "WHERE excluded_reason IS NOT NULL OR reencoded_at IS NOT NULL "
+                "WHERE excluded_reason IS NOT NULL OR user_excluded IS NOT NULL"
+                " OR reencoded_at IS NOT NULL "
                 "ORDER BY excluded_reason, path"
             ).fetchall()
         return [self._row_to_media(r) for r in rows]
@@ -409,6 +441,7 @@ class ScanRepo:
             classification=classification,
             score=score,
             reencoded_at=row["reencoded_at"],
+            user_excluded=row["user_excluded"],
         )
 
     @staticmethod
@@ -437,4 +470,8 @@ class ScanRepo:
             subs=subs,
             n_chapters=0,
             raw_json=raw,
+            is_hdr10_plus=(
+                bool(row["is_hdr10_plus"]) if row["is_hdr10_plus"] is not None else None
+            ),
+            content_end_s=row["content_end_s"],
         )

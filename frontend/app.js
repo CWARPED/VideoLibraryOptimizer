@@ -69,12 +69,19 @@ function movieTitle(m) {
 // plural(n, one, many), t() and tn() come from i18n.js.
 
 let toastTimer;
-function toast(msg, bad) {
-  const t = document.getElementById("toast");
-  t.textContent = msg;
-  t.className = "toast" + (bad ? " bad" : "");
+// `action` = { label, run }: a button in the toast (e.g. "Annuler").
+function toast(msg, bad, action) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  if (action) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "toast-act"; b.textContent = action.label;
+    b.addEventListener("click", () => { el.classList.add("hidden"); action.run(); });
+    el.append(" ", b);
+  }
+  el.className = "toast" + (bad ? " bad" : "");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add("hidden"), 4000);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), action ? 8000 : 4000);
 }
 
 // ---------- icons (inline SVG, stroke = currentColor) ----------
@@ -98,6 +105,7 @@ const ICON_PATHS = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   fold: '<path d="m7 15 5-5 5 5"/>',
+  chart: '<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/>',
   broom: '<path d="M14 4 9 14M5 20l4-6 6 3-2 3z"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
@@ -150,6 +158,7 @@ const state = {
   sys: null,
   encOpen: false,        // phone: encode settings expanded in the selection bar
   // Library map (treemap) view
+  mapMode: LS.get("mapMode", "overview"),         // "overview" (volume.js) | "tree" (treemap)
   mapFiles: [],                                   // flat /api/files payload
   mapScans: [],                                   // persisted scan roots from /api/scans
   mapHidden: { scans: new Set(), cats: new Set() },
@@ -199,8 +208,9 @@ function handleWS(m) {
   switch (m.type) {
     case "snapshot": {
       // Keep the time estimates (only /api/jobs computes them), then refresh.
-      const est = new Map(state.jobs.map(j => [j.id, j.est]));
-      state.jobs = (m.jobs || []).map(j => ({ ...j, est: j.est || est.get(j.id) }));
+      const prev = new Map(state.jobs.map(j => [j.id, j]));
+      state.jobs = (m.jobs || []).map(j => ({ ...j, est: j.est || prev.get(j.id)?.est,
+        media_excluded: j.media_excluded ?? prev.get(j.id)?.media_excluded }));
       fetchJobs();
       if (m.scans) { state.scans = {}; m.scans.forEach((s) => { state.scans[s.scan_id] = s; }); }
       refreshQueueBadge();
@@ -358,6 +368,31 @@ function queueStatus() {
   const pct = enc.length ? Math.round(Math.min(...enc.map(j => (j.progress || 0) * 100))) : null;
   return { mode, busy, waiting, enc: enc.length, pct, live: c(["COPYING_IN", "ENCODING", "PAUSED"]) };
 }
+// Queue stopped but work still running: what, and until when. The encodes in
+// progress go to their end (hours for a film); a finished encode is then
+// checked (the whole file is decoded: ffmpeg keeps the CPU busy for minutes).
+function stopProgress() {
+  const enc = state.jobs.filter(j => j.state === "ENCODING");
+  const left = enc.map(j => j.est && j.est.remaining_s).filter(x => x != null);
+  return {
+    enc: enc.length,
+    val: state.jobs.filter(j => j.state === "VALIDATING").length,
+    // Known only when every running encode has an estimate.
+    leftS: enc.length && left.length === enc.length ? Math.max(0, sinceJobs(Math.max(...left))) : null,
+  };
+}
+function stopBannerText(nLive) {
+  const p = stopProgress();
+  if (p.enc && p.leftS != null) {
+    const time = fmtAt(p.leftS);
+    if (p.val) return t("Arrêt en cours : {enc} en encodage (fin vers {time}), {val} en vérification. Rien de nouveau ne démarre.", { enc: p.enc, val: p.val, time });
+    return tn(p.enc, "Arrêt en cours : {n} encodage se termine, fin vers {time}. Rien de nouveau ne démarre.",
+      "Arrêt en cours : {n} encodages se terminent, fin vers {time}. Rien de nouveau ne démarre.", { time });
+  }
+  if (!p.enc && p.val) return tn(p.val, "File arrêtée. Vérification de {n} fichier encodé en cours (quelques minutes).",
+    "File arrêtée. Vérification de {n} fichiers encodés en cours (quelques minutes).");
+  return tn(nLive, "Arrêt en cours : {n} traitement se termine, aucun nouveau ne démarre.", "Arrêt en cours : {n} traitements se terminent, aucun nouveau ne démarre.");
+}
 // After adding files: say whether they will start or wait for "Lancer".
 function addedMsg(what) {
   return state.queueStopped || state.queuePaused
@@ -423,7 +458,12 @@ function renderQctl() {
   } else if (q.mode === "paused") {
     html = `<span class="qctl-pct warn-txt">${t("En pause")}</span><button class="btn good sm icon" data-q="launch" title="${t("Reprendre")}" aria-label="${t("Reprendre")}">${icon("play")}</button>${stopBtn}`;
   } else {  // finishing
-    html = `<span class="qctl-pct muted" title="${t("La file s'arrête après les encodages en cours")}">${pct ? `${t("{pct} %", { pct: q.pct })} · ` : ""}${t("arrêt…")}</span>${q.live ? stopBtn : ""}`;
+    const p = stopProgress();
+    // Rounded to 5 min so the label (and the bar's layout) does not change every second.
+    const left = p.leftS != null ? fmtDurShort(Math.max(300, Math.ceil(p.leftS / 300) * 300)) : null;
+    const txt = left ? t("arrêt dans ≈ {dur}", { dur: left }) : !p.enc && p.val ? t("vérification…") : t("arrêt…");
+    const short = left ? `≈ ${left}` : !p.enc && p.val ? t("vérif…") : t("arrêt…");
+    html = `<span class="qctl-pct muted qctl-fin" title="${esc(stopBannerText(q.busy))}">${icon(left || p.enc ? "stop" : "check")}<span class="qf-long">${txt}</span><span class="qf-short">${short}</span></span>${q.live ? stopBtn : ""}`;
   }
   if (html === qctlLast) return;  // live % updates: no flicker, keeps focus
   qctlLast = html;
@@ -728,6 +768,32 @@ async function encodeIds(ids, label) {
   return r;
 }
 
+// Take files out of the proposals (or put them back). The toast offers to undo.
+async function excludeMedia(body, excluded = true) {
+  try {
+    const r = await api("/api/media/exclude", { method: "POST", body: JSON.stringify({ ...body, excluded }) });
+    for (const id of r.file_ids) { state.selMovies.delete(id); state.selEpisodes.delete(id); }
+    if (excluded && body.series_slugs) body.series_slugs.forEach(s => state.selSeries.delete(s));
+    await afterExclusionChange();
+    const msg = excluded
+      ? tn(r.count, "{n} fichier exclu des propositions", "{n} fichiers exclus des propositions")
+      : tn(r.count, "{n} fichier réinclus", "{n} fichiers réinclus");
+    toast(msg, false, r.count ? { label: t("Annuler"), run: () => excludeMedia({ file_ids: r.file_ids }, !excluded) } : null);
+  } catch (e) { toast(e.message, true); }
+}
+async function afterExclusionChange() {
+  await Promise.all([loadMovies(), loadSeries(), state.openSeries ? refreshSeriesDetail() : null]);
+  fetchJobs();
+  if (state.view === "movies" || state.view === "series") render();
+  if (state.view === "scan") loadExcluded();
+}
+// "Fichiers exclus…": the Scan page, its excluded groups unfolded.
+function showExcluded() {
+  state.openExcl = new Set(["user", "no_gain"]);
+  state.scrollExcl = true;
+  if (state.view === "scan") loadExcluded(); else navigate("scan");
+}
+
 // ---------- SCAN ----------
 function renderScan() {
   app.innerHTML = `
@@ -820,9 +886,13 @@ function renderScanProgress() {
 }
 
 const EXCL_GROUPS = [
+  { key: "user", label: t("Exclus par toi"), cls: "warn", hint: t("Plus proposés, même par le mode simple."), reinclude: true },
+  { key: "no_gain", label: t("Sans gain à l'encodage"), cls: "bad", hint: t("L'encodage ne gagnait presque rien (ou grossissait le fichier)."), reinclude: true },
   { key: "reencoded", label: t("Déjà réencodés"), cls: "good", hint: t("Traités par l'application.") },
+  { key: "incomplete", label: t("Incomplets"), cls: "bad", hint: t("La vidéo s'arrête avant la fin (téléchargement interrompu ?) : à retélécharger.") },
   { key: "unreadable", label: t("Illisibles"), cls: "bad", hint: t("Fichier corrompu ou tronqué : à remplacer.") },
   { key: "dolby_vision", label: "Dolby Vision", cls: "hdr", hint: t("Exclus par défaut (réglable).") },
+  { key: "hdr10_plus", label: "HDR10+", cls: "hdr", hint: t("Exclus par défaut (réglable).") },
   { key: "efficient", label: t("Déjà efficaces"), cls: "", hint: t("Rien à gagner.") },
   { key: "other", label: t("Autres"), cls: "" },
 ];
@@ -839,28 +909,45 @@ async function loadExcluded() {
     .map(g => ({ ...g, files: items.filter(i => i.category === g.key) }))
     .filter(g => g.files.length);
 
+  const open = state.openExcl || (state.openExcl = new Set());
   el.innerHTML = `<h3 style="margin:22px 0 10px">${t("Fichiers ignorés")} <span class="muted">(${items.length})</span></h3>` +
     groups.map(g => `
-      <div class="season">
+      <div class="season" id="excl-group-${g.key}">
         <div class="shead" data-excl="${g.key}">
           <span class="chip ${g.cls}">${g.files.length}</span>
           <span class="s-title">${g.label}</span>
           ${g.hint ? `<span class="muted small">${esc(g.hint)}</span>` : ""}
           <span class="spacer"></span><span class="muted">${icon("chevron")}</span>
         </div>
-        <div class="body hidden" id="excl-${g.key}">
+        <div class="body ${open.has(g.key) ? "" : "hidden"}" id="excl-${g.key}">
+          ${g.reinclude && g.files.length > 1 ? `<div class="excl-row"><button class="btn ghost sm" data-reinc-all="${g.key}">${icon("undo")}${t("Tout réinclure ({n})", { n: g.files.length })}</button></div>` : ""}
           ${g.files.map(f => `
-            <div class="excl-row">
-              <div class="name">${esc(f.filename)}</div>
-              <div class="path">${esc(f.path)}</div>
-              ${f.reason ? `<div class="chip ${g.cls}" style="margin-top:6px">${esc(f.reason)}</div>` : ""}
+            <div class="excl-row${g.reinclude ? " with-act" : ""}">
+              <div class="excl-txt">
+                <div class="name">${esc(f.filename)}</div>
+                <div class="path">${esc(f.path)}</div>
+                ${f.reason && !g.reinclude ? `<div class="chip ${g.cls}" style="margin-top:6px">${esc(tServer(f.reason))}</div>` : ""}
+              </div>
+              ${g.reinclude ? `<button class="btn ghost sm" data-reinc="${f.id}">${icon("undo")}${t("Réinclure")}</button>` : ""}
             </div>`).join("")}
         </div>
       </div>`).join("");
 
   el.querySelectorAll("[data-excl]").forEach(h => h.addEventListener("click", () => {
-    document.getElementById(`excl-${h.dataset.excl}`).classList.toggle("hidden");
+    const k = h.dataset.excl;
+    open.has(k) ? open.delete(k) : open.add(k);
+    document.getElementById(`excl-${k}`).classList.toggle("hidden", !open.has(k));
   }));
+  el.querySelectorAll("[data-reinc]").forEach(b => b.addEventListener("click", () =>
+    excludeMedia({ file_ids: [+b.dataset.reinc] }, false)));
+  el.querySelectorAll("[data-reinc-all]").forEach(b => b.addEventListener("click", () =>
+    excludeMedia({ file_ids: items.filter(i => i.category === b.dataset.reincAll).map(i => i.id) }, false)));
+  if (state.scrollExcl) {
+    state.scrollExcl = false;
+    const first = groups.find(g => g.reinclude);
+    const target = first ? document.getElementById(`excl-group-${first.key}`) : el;
+    target.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
 }
 
 // ---------- content type badge + manual override ----------
@@ -898,6 +985,10 @@ function bindTypeBadges() {
 }
 function gainBar(bytes, maxBytes) {
   const pct = maxBytes > 0 ? Math.round((bytes || 0) / maxBytes * 100) : 0;
+  // Nothing measurable to gain (the finished encodes of this kind kept their
+  // size): say so rather than a green "−0 Ko".
+  if (!bytes) return `<div class="gain-cell"><div class="gain-bar"></div>
+    <span class="muted" title="${t("D'après les encodages terminés, ce type de fichier ne rétrécit presque pas.")}">${t("gain faible")}</span></div>`;
   return `<div class="gain-cell"><div class="gain-bar"><span style="width:${pct}%"></span></div>
     <span class="gain-val">−${fmtBytes(bytes)}</span></div>`;
 }
@@ -966,7 +1057,7 @@ function renderMovies() {
   const maxGain = ms.reduce((a, m) => Math.max(a, m.est_gain_bytes || 0), 0);
   const allSel = ms.length > 0 && ms.every(m => state.selMovies.has(m.id));
   const ar = (k) => sortArrow(state.movieSort, k);
-  const hdr = (m) => m.is_hdr ? '<span class="chip hdr">HDR</span>' : "";
+  const hdr = (m) => m.is_hdr ? `<span class="chip hdr">${m.is_hdr10_plus ? "HDR10+" : "HDR"}</span>` : "";
 
   let list;
   if (isPhone()) {
@@ -1028,6 +1119,10 @@ function renderMovies() {
     ${selectionBar("", "m-encode", 0)}`;
 
   document.getElementById("m-more").addEventListener("click", (e) => openMenu(e.currentTarget, [
+    { icon: "x", label: t("Exclure la sélection ({n})", { n: state.selMovies.size }), disabled: state.selMovies.size === 0,
+      run: () => excludeMedia({ file_ids: [...state.selMovies] }) },
+    { icon: "undo", label: t("Fichiers exclus…"), run: showExcluded },
+    "-",
     { icon: "trash", label: t("Vider le cache films"), danger: true, run: () => clearCache("movies") },
   ]));
   const q = document.getElementById("m-q");
@@ -1083,6 +1178,8 @@ async function encodeMovies() {
 function episodeStateBadge(e) {
   if (e.reencoded) return `<span class="chip good" title="${t("Déjà réencodé par l'application")}">✓ ${t("réencodé")}</span>`;
   if (e.in_queue) return `<span class="chip hdr" title="${t("Déjà dans la file d'attente")}">${t("en file")}</span>`;
+  if (e.user_excluded === "no_gain") return `<span class="chip bad" title="${t("L'encodage ne gagnait presque rien (ou grossissait le fichier).")}">${t("sans gain")}</span>`;
+  if (e.user_excluded) return `<span class="chip warn" title="${t("Exclu par toi")}">${t("exclu")}</span>`;
   if (e.excluded_reason) return `<span class="chip" title="${esc(e.excluded_reason)}">${t("ignoré")}</span>`;
   return `<span class="chip warn">${t("à traiter")}</span>`;
 }
@@ -1169,6 +1266,10 @@ function renderSeries() {
       run: () => { ss.forEach(s => s.n_candidates && state.selSeries.add(s.series_slug)); renderSeries(); } },
     { icon: "x", label: t("Tout désélectionner"), disabled: state.selSeries.size === 0,
       run: () => { state.selSeries.clear(); renderSeries(); } },
+    "-",
+    { icon: "x", label: tn(state.selSeries.size, "Exclure la série cochée", "Exclure les {n} séries cochées"), disabled: state.selSeries.size === 0,
+      run: () => excludeMedia({ series_slugs: [...state.selSeries] }) },
+    { icon: "undo", label: t("Fichiers exclus…"), run: showExcluded },
     "-",
     { icon: "trash", label: t("Vider le cache séries"), danger: true, run: () => clearCache("series") },
   ]));
@@ -1326,6 +1427,7 @@ function renderSeriesDetail() {
     <div class="page-head">
       <a class="btn ghost sm icon" href="${href("series")}" aria-label="${t("Retour aux séries")}">${icon("back")}</a>
       <h2>${esc(s.series_title)}</h2>
+      <div class="actions"><div class="menu-wrap"><button class="btn ghost sm icon" id="sd-more" title="${t("Plus d'actions")}" aria-label="${t("Plus d'actions")}">${icon("more")}</button></div></div>
     </div>
     <div class="series-sum">
       <label class="check-line"><input type="checkbox" id="series-all" ${allSeriesSel ? "checked" : ""} ${eligAll.length ? "" : "disabled"}>
@@ -1337,6 +1439,16 @@ function renderSeriesDetail() {
     ${selectionBar("", "s-encode", 0)}`;
 
   app.querySelectorAll("input[data-partial='1']").forEach(cb => { cb.indeterminate = true; });
+  document.getElementById("sd-more").addEventListener("click", (e) => {
+    const selIds = allEps.filter(x => state.selEpisodes.has(x.id)).map(x => x.id);
+    const exclIds = allEps.filter(x => x.user_excluded).map(x => x.id);
+    openMenu(e.currentTarget, [
+      { icon: "x", label: t("Exclure la sélection ({n})", { n: selIds.length }), disabled: !selIds.length,
+        run: () => excludeMedia({ file_ids: selIds }) },
+      { icon: "undo", label: t("Réinclure les épisodes exclus ({n})", { n: exclIds.length }), disabled: !exclIds.length,
+        run: () => excludeMedia({ file_ids: exclIds }, false) },
+    ]);
+  });
   bindSelectionBar();
   bindTypeBadges();
   bindRowToggle("[data-row]", "data-ep", (id, on, row) => {
@@ -1418,6 +1530,7 @@ let mapSelIds = new Set(); // ids of the currently highlighted files (single or 
 async function loadMapData() {
   const [f, s] = await Promise.all([api(`/api/files?${cp()}`), api("/api/scans")]);
   state.mapFiles = f.files;
+  state.mapGainSamples = f.gain_samples || 0;
   state.mapScans = s.scans;
   state.mapLoaded = true;
 }
@@ -1891,7 +2004,7 @@ function mapRenderFileDetail(el, f) {
     ${row(t("Codec"), esc(f.vcodec || "—"))}
     ${row(t("Résolution"), fmtRes(f.width, f.height))}
     ${row(t("Durée"), fmtDur(f.duration_s))}
-    ${f.is_hdr ? row("HDR", t("oui")) : ""}
+    ${f.is_hdr ? row("HDR", f.is_hdr10_plus ? "HDR10+" : t("oui")) : ""}
     ${f.root ? row(t("Scan"), esc(f.root)) : ""}
     ${f.category === "candidate" && f.id != null ? `
       <button class="btn" id="map-encode" style="margin-top:12px;width:100%">
@@ -1964,11 +2077,12 @@ function mapRenderFilters() {
 }
 
 function renderMap() {
+  if (state.mapMode !== "tree") return renderVolume();   // volume.js
   const phone = isPhone();
   app.innerHTML = `
     <div class="page-head">
       <h2>${t("Carte")}</h2>
-      <div class="actions"><button class="btn ghost sm" id="map-reload">${icon("refresh")}${t("Recharger")}</button></div>
+      <div class="actions">${mapModeSeg()}<button class="btn ghost sm" id="map-reload">${icon("refresh")}${t("Recharger")}</button></div>
     </div>
     <div class="map-layout" id="map-layout">
       <aside class="panel map-side"><details ${phone ? "" : "open"}><summary>${icon("sliders")}${t("Filtres et légende")}</summary>
@@ -1991,6 +2105,7 @@ function renderMap() {
       </aside>
     </div>`;
 
+  mapBindModeSeg();
   document.getElementById("map-reload").addEventListener("click", async () => {
     state.mapLoaded = false;
     renderMap();
@@ -2148,7 +2263,7 @@ function renderQueue() {
     </div>
     ${paused ? `<div class="banner">${icon("pause")}${t("File en pause : encodages figés, aucun ne démarre.")}</div>` : ""}
     ${!paused && !stopped && autoHold() && (nQueued || count(["PAUSED"])) ? `<div class="banner">${icon("clock")}<span>${esc(autoHoldTitle())}</span><button class="btn ghost sm" id="q-run-now">${t("Lancer maintenant")}</button></div>` : ""}
-    ${stopped && nLive ? `<div class="banner">${icon("stop")}${tn(nLive, "Arrêt en cours : {n} traitement se termine, aucun nouveau ne démarre.", "Arrêt en cours : {n} traitements se terminent, aucun nouveau ne démarre.")}</div>` : ""}
+    ${stopped && nLive ? `<div class="banner">${icon("stop")}${stopBannerText(nLive)}</div>` : ""}
     ${stopped && !nLive && nQueued ? `<div class="banner">${icon("stop")}${tn(nQueued, "File arrêtée : {n} fichier attend. « Lancer la file » quand tu veux.", "File arrêtée : {n} fichiers attendent. « Lancer la file » quand tu veux.")}</div>` : ""}
     ${jobs.length ? `<div class="qsummary">
       <div class="qstat accent"><div class="k">${t("En cours")}</div><div class="v">${nRunning}</div></div>
@@ -2358,14 +2473,21 @@ function jobCard(j) {
     body = `<div class="muted small">${t("Validé.")} ${rank === 1 && !sending ? t("Renvoi vers la bibliothèque imminent.") : (rank === 1 ? t("En attente de renvoi ({rank}er dans la file).", { rank }) : t("En attente de renvoi ({rank}e dans la file).", { rank }))}</div>`;
     actions = `<button class="btn ghost sm" data-act="unconfirm">${icon("undo")}${t("Annuler la validation")}</button>`;
   } else if (j.state === "STOPPED") {
-    body = `<div class="muted small">${t("Arrêté : la progression est perdue.")}</div>`;
+    body = `<div class="muted small">${t("Arrêté : la progression est perdue.")}${j.media_excluded ? " " + t("Fichier exclu des propositions.") : ""}</div>`;
     actions = `<button class="btn good sm" data-act="retry">${icon("refresh")}${t("Relancer")}</button>
       <button class="btn ghost sm" data-act="cancel">${t("Annuler")}</button>`;
   } else if (j.state === "CANCELLED") {
+    if (j.media_excluded) body = `<div class="muted small">${t("Fichier exclu des propositions.")}</div>`;
     actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Relancer")}</button>`;
   } else if (j.state === "FAILED") {
-    body = `<div class="err-box">${esc(tServer(j.error_message) || t("échec"))}</div>`;
-    actions = `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Réessayer")}</button>`;
+    body = failureBlock(j);
+    const lowGain = /^low gain:/.test(j.error_message || "");
+    actions = (lowGain
+      ? `<button class="btn ghost sm" data-act="force">${icon("refresh")}${t("Encoder quand même")}</button>`
+      : `<button class="btn ghost sm" data-act="retry">${icon("refresh")}${t("Réessayer")}</button>`)
+      + (j.media_file_id == null ? "" : j.media_excluded
+        ? `<button class="btn ghost sm" data-act="include">${icon("undo")}${t("Réinclure")}</button>`
+        : `<button class="btn ghost sm" data-act="exclude">${icon("x")}${t("Exclure")}</button>`);
   } else if (j.state === "DONE") {
     body = `<div class="vsum"><span class="gain">−${fmtBytes(j.gain_bytes)}</span><span class="muted">${fmtBytes(j.size_src_bytes)} → ${fmtBytes(j.size_out_bytes)}</span></div>`;
     if (j.restorable) actions = `<button class="btn ghost sm" data-act="restore">${icon("undo")}${t("Remettre l'original")}</button>`;
@@ -2408,7 +2530,7 @@ function validationBlock(j) {
   const ko = checks.filter(c => !c.passed);
   const open = state.openChecks.has(j.id) || ko.length > 0;
   const list = checks.map(c =>
-    `<span class="check ${c.passed ? "ok" : "ko"}" title="${esc(c.detail)}">${esc(CHECK_LABELS[c.name] || c.name)}</span>`).join("");
+    `<span class="check ${c.passed ? "ok" : "ko"}" title="${esc(c.passed ? c.detail : explainCheck(c, report))}">${esc(CHECK_LABELS[c.name] || c.name)}</span>`).join("");
   return `<div class="vsum">
       <span class="gain">−${fmtBytes(report.gain_bytes)}</span>
       <span class="muted">${fmtBytes(report.size_src_bytes)} → ${fmtBytes(report.size_out_bytes)}</span>
@@ -2417,6 +2539,109 @@ function validationBlock(j) {
         : `<span style="color:var(--good)">✓</span> ${t("{ok}/{total} contrôles", { ok: checks.length, total: checks.length })}`} ${open ? "▴" : "▾"}</button>
     </div>
     ${open ? `<div class="checks">${list}</div>` : ""}`;
+}
+// ---------- failures in plain words ----------
+// Reads the validation report written by backend/vlo/encode/validate.py
+// (keep the regexes below in sync with its `detail` strings).
+function explainCheck(c, report) {
+  const d = c.detail || "";
+  const m = (re) => d.match(re);
+  let x;
+  switch (c.name) {
+    case "size_gain":
+      return t("Le fichier encodé ({out}) est plus gros que l'original ({src}) : rien à gagner.",
+        { out: fmtBytes(report.size_out_bytes), src: fmtBytes(report.size_src_bytes) });
+    case "duration":
+      return (x = m(/src=([\d.]+)s out=([\d.]+)s/))
+        ? t("Durée différente : {src} pour l'original, {out} après encodage.", { src: fmtClock(+x[1]), out: fmtClock(+x[2]) })
+        : t("Durée différente de l'original.");
+    case "audio_complete":
+      return (x = m(/audio ends at (\d+)s \/ (\d+)s/))
+        ? t("Le son s'arrête à {at} sur {total}.", { at: fmtClock(+x[1]), total: fmtClock(+x[2]) })
+        : t("Le son s'arrête avant la fin.");
+    case "audio_tracks":
+      return (x = m(/src=(\d+) out=(\d+)/))
+        ? t("Pistes audio : {src} dans l'original, {out} après encodage.", { src: x[1], out: x[2] })
+        : t("Pistes audio manquantes.");
+    case "subtitle_tracks":
+      return (x = m(/src=(\d+) out=(\d+)/))
+        ? t("Sous-titres : {src} pistes dans l'original, {out} après encodage.", { src: x[1], out: x[2] })
+        : t("Sous-titres manquants.");
+    case "readable": return t("Le fichier encodé contient des erreurs de lecture.");
+    case "video_codec":
+      return (x = m(/expected=(\S+) got=(\S+)/))
+        ? t("Codec vidéo inattendu : {got} au lieu de {expected}.", { got: x[2], expected: x[1] })
+        : t("Codec vidéo inattendu.");
+    case "pixel_format":
+      return (x = m(/expected (\S+), got=(\S+)/))
+        ? t("Profondeur de couleur inattendue : {got} au lieu de {expected}.", { got: x[2], expected: x[1] })
+        : t("Profondeur de couleur inattendue.");
+  }
+  return d;
+}
+// What to do, by failed check (most telling first).
+const CHECK_HINTS = [
+  ["duration", t("La source est sans doute mal horodatée ou abîmée : réessayer donnera le même résultat. Exclus-la ou remplace-la par une autre version.")],
+  ["audio_complete", t("La source est sans doute abîmée : réessayer donnera le même résultat. Exclus-la ou remplace-la par une autre version.")],
+  ["readable", t("Réessaie ; si ça recommence, la source est sans doute abîmée.")],
+  ["audio_tracks", t("Une piste n'a pas pu être recopiée. Exclus le fichier, et signale-le avec les détails techniques.")],
+  ["subtitle_tracks", t("Une piste n'a pas pu être recopiée. Exclus le fichier, et signale-le avec les détails techniques.")],
+  ["video_codec", t("Réessaie ; si ça recommence, signale-le avec les détails techniques.")],
+  ["pixel_format", t("Réessaie ; si ça recommence, signale-le avec les détails techniques.")],
+  ["size_gain", t("Ce fichier est déjà bien compressé pour ce réglage.")],
+];
+// Errors raised while copying / encoding: [pattern, title, hint, original untouched?]
+const FAILURE_PATTERNS = [
+  [/No space left on device|Errno 28/i, () => t("Plus de place sur le disque de travail."), t("Libère de la place, puis réessaie."), true],
+  [/ffmpeg exited with (-?\d+)/, (x) => t("ffmpeg s'est arrêté sur une erreur (code {code}).", { code: x[1] }),
+    t("Réessaie. Si ça recommence, la source est sans doute abîmée : exclus-la ou remplace-la."), true],
+  [/source file not found/, () => t("Fichier original introuvable."),
+    t("Il a été déplacé ou renommé, ou le NAS est déconnecté. Relance un scan du dossier."), true],
+  [/copy from source failed/, () => t("Copie depuis la bibliothèque impossible."),
+    t("Vérifie que le NAS est accessible, puis réessaie."), true],
+  [/could not probe/, () => t("ffprobe n'a pas pu lire le fichier."),
+    t("La source est peut-être abîmée. Réessaie, sinon exclus-la."), true],
+  [/local output missing|staged local copy missing/, () => t("Le fichier de travail a disparu."),
+    t("Le dossier de travail a peut-être été vidé. Réessaie."), true],
+  [/ffmpeg not found/, () => t("ffmpeg introuvable."), t("Vérifie ffmpeg dans les réglages."), true],
+  [/low gain: projected saving (-?\d+)% \(minimum (\d+)%\)/,
+    (x) => t("Gain trop faible : environ {p} % de place gagnée (minimum {m} %).", { p: x[1], m: x[2] }),
+    t("Arrêté après quelques minutes plutôt qu'au bout de plusieurs heures. « Encoder quand même » le traite en entier."), true],
+  [/incomplete source: video ends at ([\d.]+)s of ([\d.]+)s/,
+    (x) => t("Source incomplète : la vidéo s'arrête à {end} sur {dur} annoncées.", { end: fmtClock(+x[1]), dur: fmtClock(+x[2]) }),
+    t("Le fichier de la bibliothèque est coupé (téléchargement interrompu ?). Retélécharge-le ; il n'est plus proposé d'ici là."), true],
+];
+function explainFailure(j) {
+  const raw = j.error_message || "";
+  let report = null;
+  try { report = JSON.parse(j.validation_json); } catch (_) { /* no report */ }
+  const ko = report && report.checks ? report.checks.filter(c => !c.passed) : [];
+  if (raw.startsWith("validation failed") && ko.length) {
+    const names = new Set(ko.map(c => c.name));
+    const hint = CHECK_HINTS.find(([n]) => names.has(n));
+    return {
+      title: tn(ko.length, "Le fichier encodé n'a pas passé le contrôle :", "Le fichier encodé n'a pas passé {n} contrôles :"),
+      lines: ko.map(c => explainCheck(c, report)), hint: hint ? hint[1] : "", safe: true,
+      tech: ko.map(c => `${c.name}: ${c.detail}`).join("\n"),
+    };
+  }
+  const msg = raw.replace(/^[A-Za-z]+(?:Error|Exception): /, "");
+  for (const [re, title, hint, safe] of FAILURE_PATTERNS) {
+    const x = msg.match(re);
+    if (x) return { title: title(x), lines: [], hint, safe, tech: raw };
+  }
+  const first = msg.split("\n")[0];
+  return { title: tServer(first) || t("échec"), lines: [], hint: "", safe: false, tech: raw !== first ? raw : "" };
+}
+function failureBlock(j) {
+  const f = explainFailure(j);
+  const note = [f.safe ? t("L'original n'a pas été modifié.") : "", f.hint].filter(Boolean).join(" ");
+  return `<div class="err-box rich"><strong>${esc(f.title)}</strong>${f.lines.length
+      ? `<ul class="err-lines">${f.lines.map(l => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}</div>`
+    + (note ? `<div class="err-hint">${esc(note)}</div>` : "")
+    + (j.media_excluded
+      ? `<div class="err-hint">${t("Il n'est plus proposé (listes, mode simple).")}</div>` : "")
+    + (f.tech ? `<details class="err-tech"><summary>${t("Détails techniques")}</summary><pre>${esc(f.tech)}</pre></details>` : "");
 }
 function stateLabel(s) {
   return ({
@@ -2428,7 +2653,18 @@ function stateLabel(s) {
   })[s] || s;
 }
 async function jobAction(id, act) {
+  if (act === "exclude" || act === "include") {
+    const j = state.jobs.find(x => x.id === id);
+    if (j && j.media_file_id != null) await excludeMedia({ file_ids: [j.media_file_id] }, act === "exclude");
+    return;
+  }
   try {
+    if (act === "force") {
+      await api(`/api/jobs/${id}/retry?force=true`, { method: "POST" });
+      toast(t("Remis dans la file, encodé en entier"));
+      fetchJobs();
+      return;
+    }
     if (act === "forcestop") {
       if (!confirm(t("Arrêter cet encodage ? La progression est perdue ; tu pourras le relancer ou l'annuler."))) return;
       await api(`/api/jobs/${id}/stop`, { method: "POST" });
@@ -2861,7 +3097,9 @@ async function renderSettings() {
         <label class="field"><span>${t("Encodages simultanés")}</span>${num("set-par", enc.max_parallel_encodes, 'min="1" step="1"')}</label>
         <label class="field"><span>${t("Analyses simultanées (scan)")}</span>${num("set-scan-workers", enc.scan_workers ?? 8, 'min="1" max="32" step="1"')}</label>
         <label class="field"><span>${t("Tag ajouté au nom")}</span><input type="text" id="set-tag" value="${esc(enc.filename_tag || "")}" placeholder="${t("vide = aucun")}"></label>
+        <label class="field"><span>${t("Gain minimum (%)")}</span>${num("set-min-saving", enc.min_saving_pct ?? 15, 'min="0" max="90" step="1"')}</label>
       </div>
+      <div class="section-hint" style="margin:-2px 0 8px">${t("Après 3 minutes encodées, un fichier qui gagnerait moins est arrêté et n'est plus proposé (0 = jamais).")}</div>
       <label class="check-line"><input type="checkbox" id="set-rw" ${enc.rewrite_codec_tags ? "checked" : ""}> <span>${t("Renommer le codec dans le nom")} <span class="muted">(x264 → x265)</span></span></label>
       <label class="check-line"><input type="checkbox" id="set-copy" ${enc.copy_to_work !== false ? "checked" : ""}> <span>${t("Copier dans le dossier de travail avant l'encodage")}</span></label>
       <div class="section-hint" style="margin:-2px 0 8px 30px">${t("Conseillé pour une bibliothèque sur NAS ou réseau. Décoche si elle est sur un disque de ce PC : l'encodage lit directement l'original (pas de copie, moins de place utilisée).")}</div>
@@ -2909,6 +3147,7 @@ async function renderSettings() {
         <label class="field"><span>${t("Surdébit minimum")}</span>${num("set-mo", sc.min_overhead_ratio, 'step="0.1"')}</label>
       </div>
       <label class="check-line"><input type="checkbox" id="set-dv" ${sc.exclude_dolby_vision ? "checked" : ""}> <span>${t("Exclure le Dolby Vision")} <span class="muted">${t("(recommandé)")}</span></span></label>
+      <label class="check-line"><input type="checkbox" id="set-hp" ${sc.exclude_hdr10_plus !== false ? "checked" : ""}> <span>${t("Exclure le HDR10+")} <span class="muted">${t("(perdu au réencodage)")}</span></span></label>
       <div class="row" style="margin-top:10px"><button class="btn" id="set-save">${t("Enregistrer")}</button>
       <span class="muted small">${t("Pris en compte au prochain scan.")}</span></div>
     </div>
@@ -2986,6 +3225,7 @@ async function renderSettings() {
     gain_ref_gb: +document.getElementById("set-gr").value,
     min_overhead_ratio: +document.getElementById("set-mo").value,
     exclude_dolby_vision: document.getElementById("set-dv").checked,
+    exclude_hdr10_plus: document.getElementById("set-hp").checked,
   }, t("Score enregistré")));
   document.getElementById("set-cd-save").addEventListener("click", () => {
     const kws = document.getElementById("set-kw").value.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
@@ -3004,6 +3244,7 @@ async function renderSettings() {
       filename_tag: document.getElementById("set-tag").value,
       rewrite_codec_tags: document.getElementById("set-rw").checked,
       copy_to_work: document.getElementById("set-copy").checked,
+      min_saving_pct: (() => { const v = parseFloat(document.getElementById("set-min-saving").value); return Number.isFinite(v) && v >= 0 ? Math.min(v, 90) : 15; })(),
     }, t("Encodage enregistré"));
   });
   document.getElementById("set-bands-save").addEventListener("click", () => save({

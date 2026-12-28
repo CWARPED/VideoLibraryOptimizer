@@ -14,8 +14,9 @@ import sys
 from pathlib import Path
 
 FRONT = Path(__file__).resolve().parent.parent / "frontend"
-SOURCES = ["app.js", "onboarding.js", "extras.js", "index.html"]
-DICTS = ["i18n-en.js", "i18n-en-onboarding.js", "i18n-en-extras.js", "i18n-en-server.js"]
+SOURCES = ["app.js", "onboarding.js", "extras.js", "volume.js", "index.html"]
+DICTS = ["i18n-en.js", "i18n-en-onboarding.js", "i18n-en-extras.js", "i18n-en-server.js",
+         "i18n-en-volume.js"]
 
 _STR = r'"((?:[^"\\]|\\.)*)"'
 _T = re.compile(r'\bt\(\s*' + _STR)

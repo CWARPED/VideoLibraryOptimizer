@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -41,6 +42,9 @@ class IntegrationService:
         self._get = get_setting
         self._request = request
         self.debounce_s = debounce_s
+        # After a replacement, a program that does not answer (busy, restarting,
+        # disks asleep) is asked again after these waits before giving up.
+        self.retry_delays_s: tuple[float, ...] = (20.0, 120.0)
         self._pending: list[tuple[str, str, str]] = []  # (old path, new path, kind)
         self._flush_task: asyncio.Task | None = None
 
@@ -77,12 +81,15 @@ class IntegrationService:
 
     async def _flush_later(self) -> None:
         # Wait for a quiet moment: replacements of a batch follow each other.
-        seen = -1
-        while seen != len(self._pending):
-            seen = len(self._pending)
-            await asyncio.sleep(self.debounce_s)
-        items, self._pending = self._pending, []
-        await asyncio.to_thread(self.refresh_now, items)
+        # Files replaced while a refresh runs (it can wait on a slow program)
+        # are taken by the next turn, not left until another replacement.
+        while self._pending:
+            seen = -1
+            while seen != len(self._pending):
+                seen = len(self._pending)
+                await asyncio.sleep(self.debounce_s)
+            items, self._pending = self._pending, []
+            await asyncio.to_thread(self.refresh_now, items)
 
     async def drain(self) -> None:
         """Wait for the pending refresh (tests, shutdown)."""
@@ -109,7 +116,7 @@ class IntegrationService:
             if on[target] and files:
                 jobs[target] = (lambda t=target, f=files: ArrClient(
                     t, cfg[f"{t}_url"], cfg[f"{t}_api_key"], self._request).rescan(f))
-        return self._run_all(jobs)
+        return self._run_all(jobs, self.retry_delays_s)
 
     # --- notifications ------------------------------------------------------
     def notify(self, event: str, details: dict) -> dict[str, Any]:
@@ -180,16 +187,30 @@ class IntegrationService:
         return {"ok": True, "detail": detail}
 
     @staticmethod
-    def _run_all(jobs: dict[str, Callable[[], Any]]) -> dict[str, Any]:
+    def _run_all(jobs: dict[str, Callable[[], Any]],
+                 retry_delays_s: tuple[float, ...] = ()) -> dict[str, Any]:
+        """Run each job; never raises. With ``retry_delays_s``, the jobs whose
+        program did not answer (unreachable, server error) are run again after
+        each wait; a refused key or a wrong address is not retried."""
         results: dict[str, Any] = {}
-        for name, fn in jobs.items():
-            try:
-                results[name] = fn()
-                logger.info("%s: %s", name, results[name] if results[name] is not None else "ok")
-            except IntegrationError as exc:
-                results[name] = {"error": exc.code}
-                logger.warning("%s: %s", name, exc)
-            except Exception as exc:  # noqa: BLE001 - optional feature, never fatal
-                results[name] = {"error": "bad_response"}
-                logger.warning("%s: unexpected answer (%s)", name, exc)
+        todo = dict(jobs)
+        for wait in (0.0, *retry_delays_s):
+            if wait:
+                time.sleep(wait)
+            again: dict[str, Callable[[], Any]] = {}
+            for name, fn in todo.items():
+                try:
+                    results[name] = fn()
+                    logger.info("%s: %s", name, results[name] if results[name] is not None else "ok")
+                except IntegrationError as exc:
+                    results[name] = {"error": exc.code}
+                    logger.warning("%s: %s", name, exc)
+                    if exc.code in ("unreachable", "http_error"):
+                        again[name] = fn
+                except Exception as exc:  # noqa: BLE001 - optional feature, never fatal
+                    results[name] = {"error": "bad_response"}
+                    logger.warning("%s: unexpected answer (%s)", name, exc)
+            todo = again
+            if not todo:
+                break
         return results

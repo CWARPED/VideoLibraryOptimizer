@@ -43,6 +43,9 @@ i18nRegister("en", {
   "l'original a été modifié depuis l'encodage (remplacé par Radarr/Sonarr ?) : rien n'a été touché, relance l'encodage sur la nouvelle version": "the original was modified since the encode (replaced by Radarr/Sonarr?): nothing was touched, encode the new version again",
   "la copie vers le NAS est corrompue (vérification échouée)": "the copy to the NAS is corrupted (verification failed)",
   "Remplacement interrompu et sortie locale perdue.": "Replacement interrupted and local output lost.",
+  // exclusion reasons
+  "exclu manuellement": "excluded by you",
+  "aucun gain au dernier encodage": "no gain at the last encode",
 });
 i18nRegisterPatterns("en", [
   [/^trop d'essais, réessaie dans (\d+) s$/, "too many attempts, try again in $1 s"],

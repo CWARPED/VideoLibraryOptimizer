@@ -62,6 +62,7 @@ class Settings(BaseSettings):
 
     # Safety / behaviour.
     exclude_dolby_vision: bool = True
+    exclude_hdr10_plus: bool = True
     disk_space_margin_bytes: int = 5 * 1024**3  # 5 GiB headroom in work_dir
     duration_tolerance_pct: float = 0.5  # |out-src| must be within this % of source duration
     # Days an original stays in the trash after a replacement (0 = delete at once).

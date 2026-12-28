@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from test_jobs import GatedRunner, _build, _make_source, _wait_state
+from test_jobs import GatedRunner, _build, _make_source, _probe_for, _wait_state
 
 from vlo.core.enums import Codec, JobState, MediaKind
 from vlo.core.models import Classification, MediaFile, ScoreResult
@@ -23,7 +23,6 @@ class Clock:
 
 
 def _media(scan_repo, src, *, duration=600.0, height=1080, ct="live_action"):
-    from test_jobs import _probe_for
     p = _probe_for(str(src))
     p.duration_s, p.height, p.width, p.fps = duration, height, height * 16 // 9, 24.0
     p.raw_json = "{}"  # as a real scan: the cache only rebuilds probes that have it
@@ -65,6 +64,16 @@ async def test_paused_time_is_not_counted_as_encoding_time(tmp_path, db, monkeyp
     # The probe of the local copy (test fake) is 10 s of 1080p24.
     assert s.active_s == pytest.approx(150)
     assert s.codec == "X265" and s.profile == "Light" and s.height == 1080
+    # The encode's real compression is kept too (size estimates).
+    from vlo.storage.repo_compress import CompressStatsRepo
+    assert CompressStatsRepo(db).all() == []    # the fake probe is not a coherent file
+    out = _probe_for(mf.path)
+    out.size_bytes, out.video_bitrate_bps, out.duration_s = 3_000_000, 2_000_000, 10.0
+    src = _probe_for(mf.path)
+    src.size_bytes, src.duration_s = 9_000_000, 10.0
+    mgr._record_compression(jobs_repo.get(jid), src, out)
+    [c] = CompressStatsRepo(db).all()
+    assert c.crf == 20 and c.film and c.out_bpp / c.src_bpp == pytest.approx(2.5 / 8.5)
     await mgr.stop()
 
 

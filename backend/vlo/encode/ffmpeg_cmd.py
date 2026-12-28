@@ -51,6 +51,16 @@ def color_args(probe: ProbeResult) -> list[str]:
     return args
 
 
+def source_input_options(*, repeated_edits: bool) -> list[str]:
+    """Demuxer options for reading the source.
+
+    A repeated MP4 edit-list segment (see ``probe.ffprobe.repeated_edits``)
+    would make ffmpeg encode the video twice in a row: the legacy edit-list
+    handling keeps only the start offset and reads each sample once.
+    """
+    return ["-advanced_editlist", "0"] if repeated_edits else []
+
+
 def build_encode_command(
     *,
     ffmpeg_bin: str,
@@ -65,6 +75,7 @@ def build_encode_command(
     title: str | None = None,
     eight_bit: bool = False,
     progress_to_stdout: bool = True,
+    input_options: list[str] | None = None,
 ) -> list[str]:
     """Return the ffmpeg argument list for phase 1: re-encode the video.
 
@@ -78,12 +89,14 @@ def build_encode_command(
     The re-encoded video stream's stale source statistics tags (BPS, DURATION,
     NUMBER_OF_BYTES…) are dropped so the metadata matches the new encode; the
     video language is re-applied. ``title`` overrides the global title tag when
-    given ("" clears it).
+    given ("" clears it). ``input_options`` go before ``-i`` (demuxer options,
+    see :func:`source_input_options`).
     """
     args: list[str] = [
         ffmpeg_bin,
         "-hide_banner",
         "-y",
+        *(input_options or []),
         "-i", input_path,
         # Real video only (0:V drops cover art) + all audio. Subtitles and
         # attachments are added in the phase-2 subtitle remux, not here.
@@ -141,6 +154,7 @@ def build_subtitle_mux_command(
     source_path: str,
     output_path: str,
     probe: ProbeResult,
+    source_options: list[str] | None = None,
 ) -> list[str]:
     """Phase 2: copy the encoded video+audio and add subtitles/attachments.
 
@@ -153,6 +167,7 @@ def build_subtitle_mux_command(
     args = [
         ffmpeg_bin, "-hide_banner", "-y",
         "-i", video_audio_path,
+        *(source_options or []),
         "-i", source_path,
         "-map", "0:v", "-map", "0:a?",
         "-map", "1:s?", "-map", "1:t?",

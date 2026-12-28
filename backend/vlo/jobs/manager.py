@@ -24,22 +24,29 @@ from pathlib import Path
 
 from .. import naming
 from ..config import Settings
-from ..core.enums import Codec, JobState
+from ..core.enums import Codec, JobState, MediaKind
 from ..core.errors import DiskSpaceError, EncodeError, ProbeError
 from ..core.models import Job, MediaFile, ProbeResult
-from ..encode.ffmpeg_cmd import build_encode_command, build_subtitle_mux_command
+from ..encode.ffmpeg_cmd import (
+    build_encode_command,
+    build_subtitle_mux_command,
+    source_input_options,
+)
 from ..encode.profiles import params_for, resolve_encode_params
 from ..encode.runner import EncodeProgress, EncodeRunner
 from ..encode.validate import validate_output
 from ..oscompat import long_path, resume_process, suspend_process
+from ..probe.ffprobe import has_repeated_edits
+from ..scoring.compress import CompressSample, measure, season_key
 from ..storage import repo_trash
+from ..storage.repo_compress import CompressStatsRepo
 from ..storage.repo_jobs import JobsRepo
 from ..storage.repo_scan import ScanRepo
 from ..storage.repo_settings import SettingsRepo
 from ..storage.repo_stats import EncodeStatsRepo
 from ..storage.repo_trash import TrashRepo
 from ..ws.broadcaster import Broadcaster
-from . import automation, pipeline, planner
+from . import automation, gaincheck, pipeline, planner
 from . import estimate as est
 from .diskspace import ensure_space
 
@@ -65,19 +72,31 @@ class JobManager:
         audio_end_check: AudioEndFn | None = None,
         now_fn: Callable[[], float] | None = None,
         trash_repo: TrashRepo | None = None,
+        gain_measure: Callable[[str, str, float, ProbeResult],
+                               gaincheck.GainProjection | None] | None = None,
     ) -> None:
         self._settings = settings
+        # Early gain check (jobs/gaincheck.py): output seconds encoded per job,
+        # and the jobs stopped because they would save too little.
+        self._out_time: dict[int, float] = {}
+        self._low_gain: dict[int, gaincheck.GainProjection] = {}
+        self._gain_measure = gain_measure or (
+            lambda src, out, until, probe: gaincheck.measure(self._ffprobe, src, out, until, probe))
+        self.gain_check_at_s = gaincheck.CHECK_AT_S
+        self.gain_min_duration_s = gaincheck.MIN_DURATION_S
+        self.gain_poll_s = 5.0
         self._jobs = jobs_repo
         self._trash = trash_repo or TrashRepo(jobs_repo._db)
         self._stats = EncodeStatsRepo(jobs_repo._db)
+        self._compress = CompressStatsRepo(jobs_repo._db)
         # Encode clocks (pauses excluded) and concurrency, for speed/ETA/estimates.
         self._mono = time.monotonic
         self._act_total: dict[int, float] = {}
         self._act_from: dict[int, float | None] = {}
         self._conc: dict[int, list[float]] = {}
         self._model_s: dict[int, float] = {}
-        self._rate_cache_owner: object = None
-        self._rate_cache: dict[tuple, est.RateModel] = {}
+        self._estimator_owner: object = None
+        self._estimator: est.Estimator | None = None
         self._scan = scan_repo
         self._cfg_repo = settings_repo
         self._bus = broadcaster
@@ -116,6 +135,9 @@ class JobManager:
         self._sendback_hold = False  # tests: keep CONFIRMED jobs waiting
         # Called after each replacement (re-probe/re-score the new file).
         self.on_replaced: Callable[[Job], Awaitable[None]] | None = None
+        # Called with the media id when a source turns out cut short (re-probe
+        # it so the lists stop proposing it).
+        self.on_source_incomplete: Callable[[int], Awaitable[None]] | None = None
         # Automation (jobs/automation.py): why the queue is held back right now
         # ("schedule" / "busy"), the encodes frozen for that reason, and the
         # user's "run now anyway" (lasts until the queue stops).
@@ -581,8 +603,10 @@ class JobManager:
         self._cleanup_workdir(job)
         self._set_state(job_id, JobState.STOPPED, progress=0.0, speed=None, eta_s=None)
 
-    def retry(self, job_id: int) -> None:
-        """Put a stopped/cancelled/failed job back in the queue (from scratch)."""
+    def retry(self, job_id: int, *, force: bool = False) -> None:
+        """Put a stopped/cancelled/failed job back in the queue (from scratch).
+        ``force``: encode it whole even if the gain check finds it weak (the
+        file is proposed again too)."""
         job = self._jobs.get(job_id)
         if job is None or job.state not in self.RETRYABLE:
             raise ValueError("seul un job arrêté, annulé ou en échec peut être relancé")
@@ -593,18 +617,26 @@ class JobManager:
         if not Path(job.source_path).exists():
             raise ValueError("fichier source introuvable")
         self._cleanup_workdir(job)
+        if force and job.media_file_id is not None:
+            mf = self._scan.get_by_id(job.media_file_id)
+            if mf is not None and mf.user_excluded == "no_gain":
+                self._scan.set_user_excluded([job.media_file_id], None)
         self._set_state(
             job_id, JobState.QUEUED, progress=0.0, speed=None, eta_s=None,
             error_message=None, validation_json=None, out_path_local=None, work_dir=None,
             size_out_bytes=None, gain_bytes=None, started_at=None, finished_at=None,
+            **({"gain_check": 0} if force else {}),
         )
         self._wake.set()
 
     def retry_all(self) -> int:
-        """Retry every stopped or cancelled job (not failures). Returns the count."""
+        """Retry every stopped or cancelled job (not failures, not excluded files).
+        Returns the count."""
         n = 0
+        excluded = self._scan.user_excluded_ids()
         for job in self._jobs.list():
-            if job.state in (JobState.STOPPED, JobState.CANCELLED):
+            if job.state in (JobState.STOPPED, JobState.CANCELLED) \
+                    and job.media_file_id not in excluded:
                 try:
                     self.retry(job.id)  # type: ignore[arg-type]
                     n += 1
@@ -1112,6 +1144,23 @@ class JobManager:
             src_probe = await loop.run_in_executor(None, self._probe_path, str(local_src))
         except ProbeError as exc:
             raise EncodeError(f"could not probe local copy: {exc}") from exc
+        if src_probe.is_truncated:
+            # Cut-short source (interrupted download): the output would be
+            # refused by the duration check after the whole encode.
+            if self.on_source_incomplete is not None and job.media_file_id is not None:
+                try:
+                    await self.on_source_incomplete(job.media_file_id)
+                except Exception:
+                    logger.exception("job %s: could not refresh the incomplete source", job.id)
+            raise EncodeError(
+                f"incomplete source: video ends at {src_probe.content_end_s:.1f}s "
+                f"of {src_probe.duration_s:.1f}s")
+        repeated = await loop.run_in_executor(
+            None, has_repeated_edits, self._ffprobe, str(local_src))
+        if repeated:
+            logger.warning("job %s: source edit list repeats a segment; "
+                           "reading each frame once (-advanced_editlist 0)", job.id)
+        in_opts = source_input_options(repeated_edits=repeated)
 
         # Encode. Phase 1 muxes video + audio only (no subtitles): muxing sparse
         # PGS subtitles with the slow encoder in one pass truncates the video.
@@ -1133,14 +1182,18 @@ class JobManager:
             probe=src_probe,
             title=title,
             eight_bit=job.eight_bit,
+            input_options=in_opts,
             **self._codec_param_kwarg(job.codec, params),
         )
         self._set_state(job.id, JobState.ENCODING, out_path_local=str(out_local))
-        self._model_s[job.id] = self._job_seconds(job, est.work_units(
-            src_probe.width, src_probe.height, src_probe.fps, src_probe.duration_s),
-            src_probe.height, self._content_type(job), bpp=_probe_bpp(src_probe))
+        self._model_s[job.id] = self._job_seconds(job, src_probe)
         self._clock_start(job.id)
         logger.info("job %s: encoding -> %s", job.id, " ".join(args))
+        self._out_time.pop(job.id, None)
+        watch = None
+        if self._gain_check_wanted(job, src_probe):
+            watch = asyncio.create_task(
+                self._gain_watch(job, src_probe, local_src, enc_target, cancel_event))
         try:
             result = await self._runner.run(
                 args,
@@ -1153,7 +1206,14 @@ class JobManager:
             raise EncodeError(f"ffmpeg not found ({self._ffmpeg}): {exc}") from exc
         finally:
             self._pids.pop(job.id, None)  # pid is stale once the encode returns
+            if watch is not None:
+                watch.cancel()
+            self._out_time.pop(job.id, None)
         if result.cancelled:
+            low = self._low_gain.pop(job.id, None)
+            if low is not None:
+                self._end_low_gain(job, src_probe, low)
+                return
             self._end_cancelled(job)
             return
         if not enc_target.exists():
@@ -1169,6 +1229,7 @@ class JobManager:
                 source_path=str(local_src),
                 output_path=str(out_local),
                 probe=src_probe,
+                source_options=in_opts,
             )
             logger.info("job %s: adding subtitles -> %s", job.id, " ".join(mux_args))
             try:
@@ -1230,6 +1291,10 @@ class JobManager:
         if not report.ok:
             failed = [c.name for c in report.checks if not c.passed]
             logger.warning("job %s: validation failed (%s)", job.id, ", ".join(failed))
+            if "size_gain" in failed and job.media_file_id is not None:
+                # Bigger than the original: stop proposing it (the simple mode
+                # queued such a file again). "Réinclure" undoes it.
+                self._scan.set_user_excluded([job.media_file_id], "no_gain")
             self._cleanup_workdir(job)
             self._set_state(
                 job.id, JobState.FAILED,
@@ -1242,6 +1307,7 @@ class JobManager:
         if cancel_event.is_set():  # cancelled during validation
             self._end_cancelled(job)
             return
+        self._record_compression(job, src_probe, out_probe)
 
         # Wait for the user. Output stays on local disk.
         logger.info("job %s: ready for confirmation (gain %d bytes)", job.id, report.gain_bytes)
@@ -1352,24 +1418,122 @@ class JobManager:
         conc = max(1.0, acc[0] / acc[1]) if acc[1] else 1.0
         if active < 5 or units <= 0:
             return
+        film, group = self._film_group(job)
         self._stats.add(est.Sample(
             codec=job.codec.value, profile=job.profile_name, preset=str(job.preset),
             content_type=self._content_type(job), height=src.height or 0,
             units=units, active_s=active, concurrency=conc, bpp=_probe_bpp(src),
+            film=int(film), group=group,
         ), self._now())
         logger.info("job %s: encoded in %.0f s of active time (x%.1f in parallel)",
                     job.id, active, conc)
 
-    def _job_seconds(self, job: Job, units: float, height: int | None, content_type: str,
-                     samples: list[est.Sample] | None = None, bpp: float | None = None) -> float:
-        rate = est.pick_rate(
-            self._stats.all() if samples is None else samples,
+    # --- early gain check ------------------------------------------------
+    def _min_saving_pct(self) -> float:
+        try:
+            return float(self._cfg_repo.get("min_saving_pct", gaincheck.DEFAULT_MIN_SAVING_PCT))
+        except (TypeError, ValueError):
+            return gaincheck.DEFAULT_MIN_SAVING_PCT
+
+    def _gain_check_wanted(self, job: Job, src: ProbeResult) -> bool:
+        return (job.gain_check and self._min_saving_pct() > 0
+                and src.duration_s >= self.gain_min_duration_s)
+
+    async def _gain_watch(self, job: Job, src: ProbeResult, src_path: Path, out_path: Path,
+                          cancel_event: threading.Event) -> None:
+        """Once a few minutes are encoded, project the saving; stop the encode
+        when it is under the minimum (a weak file costs minutes, not hours)."""
+        assert job.id is not None
+        loop = asyncio.get_running_loop()
+        while not cancel_event.is_set():
+            await asyncio.sleep(self.gain_poll_s)
+            done_s = self._out_time.get(job.id, 0.0)
+            if done_s < self.gain_check_at_s:
+                continue
+            # The last seconds may still sit in the muxer: compare a bit less.
+            until = max(1.0, done_s - 10.0)
+            try:
+                proj = await loop.run_in_executor(
+                    None, self._gain_measure, str(src_path), str(out_path), until, src)
+            except Exception:
+                logger.exception("job %s: gain check failed", job.id)
+                return
+            if proj is None:
+                logger.info("job %s: gain check: could not measure, encode goes on", job.id)
+                return
+            minimum = self._min_saving_pct()
+            logger.info("job %s: gain check at %.0f s: video kept %.0f %%, projected saving "
+                        "%.0f %% (minimum %.0f %%)", job.id, until, 100 * proj.video_ratio,
+                        100 * proj.saving, minimum)
+            if proj.saving * 100 < minimum and not cancel_event.is_set():
+                self._low_gain[job.id] = proj
+                cancel_event.set()
+            return
+
+    def _end_low_gain(self, job: Job, src: ProbeResult, proj: gaincheck.GainProjection) -> None:
+        """Stopped early: the file would have saved too little. Its measure
+        feeds the size estimates (the rest of its season drops in the lists)."""
+        assert job.id is not None
+        pixels = (src.width or 0) * (src.height or 0) * (src.fps or 0.0) * (src.duration_s or 0.0)
+        if pixels > 0 and proj.src_video_bytes > 0:
+            src_bpp = proj.src_video_bytes * 8.0 / pixels
+            self._add_compress_sample(job, src, src_bpp, src_bpp * proj.video_ratio)
+        if job.media_file_id is not None:
+            self._scan.set_user_excluded([job.media_file_id], "no_gain")
+        self._cleanup_workdir(job)
+        msg = (f"low gain: projected saving {round(proj.saving * 100)}% "
+               f"(minimum {round(self._min_saving_pct())}%)")
+        logger.warning("job %s: stopped early, %s", job.id, msg)
+        self._set_state(job.id, JobState.FAILED, error_message=msg, finished_at=self._now(),
+                        progress=0.0, speed=None, eta_s=None)
+        self._count_failure(job, msg)
+
+    def _record_compression(self, job: Job, src: ProbeResult, out: ProbeResult) -> None:
+        """Store how much this encode really shrank its video (size estimates)."""
+        assert job.id is not None
+        m = measure(size_src=src.size_bytes, size_out=out.size_bytes,
+                    out_video_bps=out.video_bitrate_bps, width=src.width, height=src.height,
+                    fps=src.fps, duration_s=src.duration_s)
+        if m is None:
+            return
+        self._add_compress_sample(job, src, m[0], m[1])
+
+    def _add_compress_sample(self, job: Job, src: ProbeResult, src_bpp: float,
+                             out_bpp: float) -> None:
+        assert job.id is not None
+        film, group = self._film_group(job)
+        mf = self._scan.get_by_id(job.media_file_id) if job.media_file_id else None
+        season = mf.classification.season if mf and mf.classification else None
+        codec = (src.vcodec or "").lower()
+        self._compress.add(job.id, CompressSample(
+            codec=job.codec.value, crf=job.crf, content_type=self._content_type(job),
+            film=film, group=group, height=src.height or 0, hdr=bool(src.is_hdr),
+            src_bpp=src_bpp, out_bpp=out_bpp, src_codec=codec,
+            sub=season_key(group, season, codec) if not film else "",
+        ), self._now())
+
+    def _estimator_for(self, samples: list[est.Sample]) -> est.Estimator:
+        # The models are fitted once per sample list (a series list estimates
+        # thousands of episodes in one request).
+        if self._estimator is None or self._estimator_owner is not samples:
+            self._estimator_owner, self._estimator = samples, est.Estimator(samples)
+        return self._estimator
+
+    def _job_seconds(self, job: Job, src: ProbeResult) -> float:
+        """Model time of a job about to encode ``src``, at the current parallelism."""
+        film, group = self._film_group(job)
+        rate = self._estimator_for(self._stats.all()).rate(
             codec=job.codec.value, profile=job.profile_name, preset=str(job.preset),
-            content_type=content_type, height=height,
+            content_type=self._content_type(job), height=src.height,
             parallel=max(1, min(self._max_parallel(), len(self._pending_jobs()))),
-            bpp=bpp,
+            bpp=_probe_bpp(src), film=film, group=group,
         )
-        return est.file_seconds(units, rate)
+        return est.file_seconds(
+            est.work_units(src.width, src.height, src.fps, src.duration_s), rate)
+
+    def _film_group(self, job: Job) -> tuple[bool, str]:
+        mf = self._scan.get_by_id(job.media_file_id) if job.media_file_id else None
+        return _film_group(mf)
 
     def _file_estimate(self, mf: MediaFile | None, codec: str, profile: str, preset: str,
                        samples: list[est.Sample], parallel: int) -> tuple[float, bool]:
@@ -1377,18 +1541,10 @@ class JobManager:
             return 0.0, True
         p = mf.probe
         ct = mf.classification.content_type if mf.classification else "live_action"
-        # Same kind of encode -> same measurements: cache them per sample list
-        # (a series list estimates thousands of episodes in one request); only
-        # the scaling to this file's bitrate is done per file.
-        if self._rate_cache_owner is not samples:
-            self._rate_cache_owner, self._rate_cache = samples, {}
-        key = (codec, profile, preset, ct, est.height_bucket(p.height), parallel)
-        model = self._rate_cache.get(key)
-        if model is None:
-            model = est.pick_model(samples, codec=codec, profile=profile, preset=preset,
-                                   content_type=ct, height=p.height, parallel=parallel)
-            self._rate_cache[key] = model
-        rate = model.rate(_probe_bpp(p))
+        film, group = _film_group(mf)
+        rate = self._estimator_for(samples).rate(
+            codec=codec, profile=profile, preset=preset, content_type=ct, height=p.height,
+            parallel=parallel, bpp=_probe_bpp(p), film=film, group=group)
         units = est.work_units(p.width, p.height, p.fps, p.duration_s)
         return est.file_seconds(units, rate), rate.approx
 
@@ -1546,6 +1702,7 @@ class JobManager:
 
     def _on_progress(self, job_id: int, p: EncodeProgress) -> None:
         self._sample_concurrency(job_id)
+        self._out_time[job_id] = p.out_time_s
         # Emit on a >=0.5% change, or at least every 2s, so the bar/ETA stay live
         # on slow encodes (a long video crosses 0.5% only every few minutes).
         last = self._last_progress.get(job_id, -1.0)
@@ -1621,6 +1778,14 @@ class JobManager:
 
 def _probe_bpp(p: ProbeResult) -> float:
     return est.source_bpp(p.size_bytes, p.width, p.height, p.fps, p.duration_s)
+
+
+def _film_group(mf: MediaFile | None) -> tuple[bool, str]:
+    """(is a film, series slug) of a file, for the speed model."""
+    c = mf.classification if mf is not None else None
+    if c is None:
+        return False, ""
+    return c.kind is MediaKind.MOVIE, (c.series_slug or "") if c.kind is MediaKind.EPISODE else ""
 
 
 def _local_minutes() -> int:

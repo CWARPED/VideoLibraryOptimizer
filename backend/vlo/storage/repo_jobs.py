@@ -137,6 +137,7 @@ class JobsRepo:
             crf=row["crf"],
             preset=row["preset"],
             eight_bit=bool(row["eight_bit"]),
+            gain_check=bool(row["gain_check"]) if row["gain_check"] is not None else True,
             state=JobState(row["state"]),
             progress=row["progress"] or 0.0,
             speed=row["speed"],

@@ -355,6 +355,10 @@ async def test_no_gain_marks_failed(tmp_path, db):
         await asyncio.sleep(0.02)
     assert jobs_repo.get(job_id).state is JobState.FAILED
     assert src.stat().st_size == 100
+    # No longer proposed (simple mode, lists), and "retry all" leaves it alone.
+    stored = scan_repo.get_by_id(mf.id)
+    assert stored.user_excluded == "no_gain" and not stored.is_candidate
+    assert stored.excluded_reason == "aucun gain au dernier encodage"
     await mgr.stop()
 
 

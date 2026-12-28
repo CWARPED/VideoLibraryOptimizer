@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from ..core.enums import Codec
-from ..core.models import Job, MediaFile
+from ..core.models import USER_EXCLUSION_REASONS, Job, MediaFile
 
 
 # --- requests -----------------------------------------------------------
@@ -25,6 +25,17 @@ class BatchRequest(BaseModel):
     series_slug: str | None = None
     season: int | None = None
     series_slugs: list[str] = Field(default_factory=list)  # several whole series
+
+
+class ExcludeRequest(BaseModel):
+    """Take files out of the proposals (or put them back): same selection
+    shapes as a batch (files, a season, a series, several series)."""
+
+    excluded: bool = True
+    file_ids: list[int] = Field(default_factory=list)
+    series_slug: str | None = None
+    season: int | None = None
+    series_slugs: list[str] = Field(default_factory=list)
 
 
 class ProfileUpdate(BaseModel):
@@ -49,6 +60,7 @@ class SettingsUpdate(BaseModel):
     gain_ref_gb: float | None = None
     min_overhead_ratio: float | None = None
     exclude_dolby_vision: bool | None = None
+    exclude_hdr10_plus: bool | None = None
     work_dir: str | None = None
     # Content-type detection
     tmdb_api_key: str | None = None
@@ -70,6 +82,7 @@ class SettingsUpdate(BaseModel):
     language: Literal["fr", "en"] | None = None
     # Automation: replace without asking, time window, pause while the PC is in use.
     auto_confirm: bool | None = None
+    min_saving_pct: float | None = Field(default=None, ge=0, le=90)
     schedule_enabled: bool | None = None
     schedule_start: str | None = Field(default=None, pattern=r"^([01]?\d|2[0-3]):[0-5]\d$")
     schedule_end: str | None = Field(default=None, pattern=r"^([01]?\d|2[0-3]):[0-5]\d$")
@@ -117,10 +130,18 @@ def exclusion_category(reason: str | None) -> str:
         r.startswith(("probe failed", "scan error", "unreadable", "unknown bitrate"))
     ):
         return "unreadable"
+    if r.startswith("incomplete source"):
+        return "incomplete"
     if r.startswith("dolby vision"):
         return "dolby_vision"
+    if r.startswith("hdr10+"):
+        return "hdr10_plus"
     if r.startswith(("already efficient", "no estimated gain")):
         return "efficient"
+    if r == USER_EXCLUSION_REASONS["no_gain"]:
+        return "no_gain"
+    if r == USER_EXCLUSION_REASONS["manual"]:
+        return "user"
     return "other"
 
 
@@ -138,6 +159,7 @@ def media_to_dict(mf: MediaFile) -> dict[str, Any]:
         "title": c.title if c else None,
         "year": c.year if c else None,
         "series_title": c.series_title if c else None,
+        "series_slug": c.series_slug if c else None,
         "season": c.season if c else None,
         "episode": c.episode if c else None,
         "content_type": c.content_type if c else "live_action",
@@ -151,6 +173,7 @@ def media_to_dict(mf: MediaFile) -> dict[str, Any]:
         "vcodec": p.vcodec if p else None,
         "is_hdr": p.is_hdr if p else None,
         "is_dolby_vision": p.is_dolby_vision if p else None,
+        "is_hdr10_plus": p.is_hdr10_plus if p else None,
         "video_bitrate_bps": p.video_bitrate_bps if p else None,
         "n_audio": p.n_audio if p else None,
         "n_subs": p.n_subs if p else None,
@@ -158,7 +181,8 @@ def media_to_dict(mf: MediaFile) -> dict[str, Any]:
         "est_out_bytes": s.est_out_bytes if s else None,
         "est_gain_bytes": s.est_gain_bytes if s else None,
         "score": s.score if s else None,
-        "excluded_reason": s.excluded_reason if s else None,
+        "excluded_reason": mf.excluded_reason,
+        "user_excluded": mf.user_excluded,
     }
 
 

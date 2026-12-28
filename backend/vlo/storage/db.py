@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import ClassVar
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 11
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
@@ -153,6 +153,22 @@ CREATE TABLE IF NOT EXISTS encode_stat (
 );
 CREATE INDEX IF NOT EXISTS idx_encode_stat_codec ON encode_stat(codec, id);
 
+-- Measured compression of finished encodes, for size estimates.
+CREATE TABLE IF NOT EXISTS compress_stat (
+    id            INTEGER PRIMARY KEY,
+    job_id        INTEGER NOT NULL UNIQUE,
+    created_at    REAL NOT NULL,
+    codec         TEXT NOT NULL,
+    crf           INTEGER NOT NULL,
+    content_type  TEXT NOT NULL,
+    film          INTEGER NOT NULL,
+    grp           TEXT NOT NULL DEFAULT '',
+    height        INTEGER NOT NULL,
+    hdr           INTEGER NOT NULL DEFAULT 0,
+    src_bpp       REAL NOT NULL,
+    out_bpp       REAL NOT NULL
+);
+
 -- Login sessions (only a hash of the cookie token is stored).
 CREATE TABLE IF NOT EXISTS auth_session (
     token_hash  TEXT PRIMARY KEY,
@@ -236,10 +252,21 @@ class Database:
         ("media_file", "content_source", "TEXT"),
         ("media_file", "is_anime", "INTEGER DEFAULT 0"),
         ("media_file", "reencoded_at", "REAL"),
+        ("media_file", "is_hdr10_plus", "INTEGER"),
         ("reference_bpp", "content_type", "TEXT NOT NULL DEFAULT 'live_action'"),
         ("job", "eight_bit", "INTEGER NOT NULL DEFAULT 0"),
         ("job", "src_mtime_ns", "INTEGER"),
         ("encode_stat", "src_bpp", "REAL NOT NULL DEFAULT 0"),
+        ("encode_stat", "film", "INTEGER NOT NULL DEFAULT -1"),
+        ("encode_stat", "grp", "TEXT NOT NULL DEFAULT ''"),
+        # Set by the user (or after an encode that saved nothing): kept across scans.
+        ("media_file", "user_excluded", "TEXT"),
+        # Where a cut-short file stops (NULL = not looked at, < 0 = complete/unknown).
+        ("media_file", "content_end_s", "REAL"),
+        # Source codec and season of a size sample (scoring/compress.py).
+        ("compress_stat", "src_codec", "TEXT NOT NULL DEFAULT ''"),
+        ("compress_stat", "sub", "TEXT NOT NULL DEFAULT ''"),
+        ("job", "gain_check", "INTEGER NOT NULL DEFAULT 1"),
     ]
 
     def _migrate(self) -> None:
@@ -287,6 +314,99 @@ class Database:
         # a sample is matched to its job through the amount of picture encoded.
         if old_version < 7:
             self._backfill_sample_bpp()
+        # v8: samples also carry film/episode and their series (fitted speed
+        # model, see jobs/estimate.py).
+        if old_version < 8:
+            self._backfill_sample_kind()
+        # v9: output sizes are learnt from finished encodes (scoring/compress.py).
+        # Recover the measurements of the encodes already done and still in place.
+        if old_version < 9:
+            self._backfill_compress()
+        # v10: a file whose encode came out bigger than the original is no
+        # longer proposed (it was queued again by the simple mode).
+        if old_version < 10:
+            self._conn.execute(
+                "UPDATE media_file SET user_excluded = 'no_gain' "
+                "WHERE reencoded_at IS NULL AND user_excluded IS NULL AND id IN ("
+                " SELECT media_file_id FROM job WHERE state = 'FAILED'"
+                " AND error_message LIKE 'validation failed:%size_gain%')"
+            )
+        # v11: size samples carry their source codec and season. The source is
+        # gone (replaced): its codec is read from the release name when it says.
+        if old_version < 11:
+            self._backfill_compress_codec()
+
+    def _backfill_compress_codec(self) -> None:
+        from ..scoring.compress import season_key
+        from ..scoring.names import codec_from_name
+
+        rows = self._conn.execute(
+            "SELECT cs.id, cs.grp, j.source_path, m.season FROM compress_stat cs "
+            "JOIN job j ON j.id = cs.job_id LEFT JOIN media_file m ON m.id = j.media_file_id"
+        ).fetchall()
+        for r in rows:
+            codec = codec_from_name(r["source_path"] or "")
+            self._conn.execute(
+                "UPDATE compress_stat SET src_codec = ?, sub = ? WHERE id = ?",
+                (codec, season_key(r["grp"] or "", r["season"], codec), r["id"]),
+            )
+
+    def _backfill_compress(self) -> None:
+        from ..scoring.compress import measure
+
+        rows = self._conn.execute(
+            "SELECT j.id, j.codec, j.crf, j.size_src_bytes, j.size_out_bytes, j.finished_at, "
+            "m.size_bytes, m.video_bitrate_bps, m.duration_s, m.width, m.height, m.fps, "
+            "m.is_hdr, m.content_type, m.kind, m.series_slug "
+            "FROM job j JOIN media_file m ON m.id = j.media_file_id "
+            "WHERE j.state = 'DONE' AND j.size_out_bytes > 0 ORDER BY j.finished_at, j.id"
+        ).fetchall()
+        for r in rows:
+            # The library row must still describe this job's output.
+            if abs(r["size_bytes"] - r["size_out_bytes"]) > 0.01 * r["size_out_bytes"]:
+                continue
+            m = measure(size_src=r["size_src_bytes"], size_out=r["size_out_bytes"],
+                        out_video_bps=r["video_bitrate_bps"], width=r["width"],
+                        height=r["height"], fps=r["fps"], duration_s=r["duration_s"])
+            if m is None:
+                continue
+            film = r["kind"] == "MOVIE"
+            self._conn.execute(
+                "INSERT OR IGNORE INTO compress_stat (job_id, created_at, codec, crf, "
+                "content_type, film, grp, height, hdr, src_bpp, out_bpp) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (r["id"], r["finished_at"] or 0.0, r["codec"], r["crf"],
+                 r["content_type"] or "live_action", int(film),
+                 "" if film else (r["series_slug"] or ""), r["height"] or 0,
+                 int(bool(r["is_hdr"])), m[0], m[1]),
+            )
+
+    def _backfill_sample_kind(self) -> None:
+        """Film/episode and series of the samples stored before v8, found
+        through the amount of picture encoded (unchanged by a re-encode)."""
+        from ..jobs.estimate import work_units
+
+        media = [
+            (work_units(r["width"], r["height"], r["fps"], r["duration_s"]), r)
+            for r in self._conn.execute(
+                "SELECT kind, series_slug, title, width, height, fps, duration_s, reencoded_at "
+                "FROM media_file WHERE duration_s > 0 AND kind IN ('MOVIE', 'EPISODE')"
+            ).fetchall()
+        ]
+        for row in self._conn.execute(
+            "SELECT id, units, height, created_at FROM encode_stat WHERE film < 0"
+        ).fetchall():
+            near = [m for u, m in media if m["height"] == row["height"]
+                    and abs(u - row["units"]) <= 0.004 * row["units"]]
+            done = [m for m in near if m["reencoded_at"]
+                    and abs(m["reencoded_at"] - row["created_at"]) < 3 * 86400]
+            keys = {(m["kind"], m["series_slug"] or "") for m in done or near}
+            if len(keys) == 1:      # one film, or episodes of a single series
+                kind, slug = keys.pop()
+                self._conn.execute(
+                    "UPDATE encode_stat SET film = ?, grp = ? WHERE id = ?",
+                    (1 if kind == "MOVIE" else 0, slug if kind == "EPISODE" else "", row["id"]),
+                )
 
     def _backfill_sample_bpp(self) -> None:
         from ..jobs.estimate import source_bpp, work_units

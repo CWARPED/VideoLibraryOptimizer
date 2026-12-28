@@ -195,6 +195,7 @@ def test_exclusion_category():
     assert exclusion_category("unreadable video stream") == "unreadable"
     assert exclusion_category("unknown bitrate/resolution") == "unreadable"
     assert exclusion_category("Dolby Vision (excluded by default)") == "dolby_vision"
+    assert exclusion_category("HDR10+ (excluded by default)") == "hdr10_plus"
     assert exclusion_category("already efficient") == "efficient"
     assert exclusion_category("no estimated gain") == "efficient"
     assert exclusion_category(None) == "other"
@@ -756,3 +757,85 @@ def test_frontend_files_are_always_revalidated(client):
         assert r.headers["cache-control"] == "no-cache", path
     etag = c.get("/app.js").headers["etag"]
     assert c.get("/app.js", headers={"If-None-Match": etag}).status_code == 304
+
+
+def test_exclude_and_reinclude_files_series_and_seasons(client):
+    c, state = client
+    state.job_manager.stop_after_current()
+    movie = _add_movie(state)
+    for ep in (1, 2):
+        _add_episode(state, "Alpha", 1, ep)
+    _add_episode(state, "Alpha", 2, 1)
+    _add_episode(state, "Beta", 1, 1)
+    _add_episode(state, "Beta", 1, 2, excluded="already efficient")
+
+    r = c.post("/api/media/exclude", json={"file_ids": [movie]}).json()
+    assert r["count"] == 1 and r["file_ids"] == [movie]
+    assert c.get("/api/movies").json()["movies"] == []
+    assert c.get("/api/movies?codec=X265&profile=Light").json()["movies"] == []
+    plan = c.post("/api/plan", json={"goal": "quality", "budget_s": 30 * 86400}).json()
+    assert movie not in plan["file_ids"]
+    assert c.post("/api/jobs/batch", json={"codec": "X265", "profile_name": "Light",
+                                           "file_ids": [movie]}).status_code == 400
+    excl = {x["id"]: x for x in c.get("/api/excluded").json()["excluded"]}
+    assert excl[movie]["category"] == "user" and excl[movie]["user_excluded"] == "manual"
+    files = {f["id"]: f for f in c.get("/api/files").json()["files"]}
+    assert files[movie]["category"] == "excluded"
+
+    # A season, then a whole series list (counts follow, with or without codec).
+    assert c.post("/api/media/exclude", json={"series_slug": "alpha", "season": 1}).json()["count"] == 2
+    for q in ("", "?codec=X265&profile=Light"):
+        s = {x["series_slug"]: x for x in c.get(f"/api/series{q}").json()["series"]}
+        assert s["alpha"]["n_candidates"] == 1, q
+    detail = c.get("/api/series/alpha").json()
+    assert detail["seasons"][0]["n_candidates"] == 0
+    assert all(e["user_excluded"] == "manual" for e in detail["seasons"][0]["episodes"])
+    # Beta E02 is already skipped by the scoring: it keeps its own reason.
+    assert c.post("/api/media/exclude", json={"series_slugs": ["alpha", "beta"]}).json()["count"] == 2
+    excl = {x["path"]: x["category"] for x in c.get("/api/excluded").json()["excluded"]}
+    assert excl["/lib/Beta/S01E02.mkv"] == "efficient"
+    assert list(excl.values()).count("user") == 5
+
+    # Re-include: everything comes back, already-included files are not counted.
+    back = c.post("/api/media/exclude", json={"excluded": False, "series_slugs": ["alpha", "beta"]})
+    assert back.json()["count"] == 4
+    back = c.post("/api/media/exclude", json={"excluded": False, "file_ids": [movie]})
+    assert back.json()["count"] == 1
+    assert len(c.get("/api/movies").json()["movies"]) == 1
+    s = {x["series_slug"]: x for x in c.get("/api/series").json()["series"]}
+    assert s["alpha"]["n_candidates"] == 3 and s["beta"]["n_candidates"] == 1
+
+
+def test_exclusion_survives_a_rescan_upsert(client):
+    c, state = client
+    fid = _add_movie(state)
+    c.post("/api/media/exclude", json={"file_ids": [fid]})
+    _add_movie(state)  # the scanner writes the row again
+    assert state.scan_repo.get_by_id(fid).user_excluded == "manual"
+    assert c.get("/api/movies").json()["movies"] == []
+
+
+def test_jobs_report_whether_their_file_is_excluded(client):
+    c, state = client
+    fid = _add_movie(state)
+    c.post("/api/jobs/stop-after-current")
+    c.post("/api/jobs/batch", json={"codec": "X265", "profile_name": "Light", "file_ids": [fid]})
+    assert c.get("/api/jobs").json()["jobs"][0]["media_excluded"] is False
+    c.post("/api/media/exclude", json={"file_ids": [fid]})
+    assert c.get("/api/jobs").json()["jobs"][0]["media_excluded"] is True
+
+
+def test_retry_all_leaves_excluded_files_alone(client, tmp_path):
+    c, state = client
+    paths = [tmp_path / "A.1080p.mkv", tmp_path / "B.1080p.mkv"]
+    for p in paths:
+        p.write_bytes(b"x")
+    keep, drop = (_add_movie(state, str(p)) for p in paths)
+    c.post("/api/jobs/stop-after-current")
+    c.post("/api/jobs/batch", json={"codec": "X265", "profile_name": "Light", "file_ids": [keep, drop]})
+    for j in c.get("/api/jobs").json()["jobs"]:
+        state.job_manager.cancel(j["id"])
+    c.post("/api/media/exclude", json={"file_ids": [drop]})
+    state.job_manager.retry_all()
+    states = {j["media_file_id"]: j["state"] for j in c.get("/api/jobs").json()["jobs"]}
+    assert states == {keep: "QUEUED", drop: "CANCELLED"}
