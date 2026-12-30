@@ -47,19 +47,16 @@ navigateur, sur ordinateur ou téléphone.
   réglable). Un NAS qui a sa propre corbeille peut garder les fichiers encore
   plus longtemps.
 - Les fichiers Dolby Vision et HDR10+ sont ignorés par défaut, car le réencodage
-  perd ces métadonnées. Le HDR10 simple est conservé. **La 0.2.0-rc1 ne détecte
-  pas encore le HDR10+** : ne sélectionne pas ces fichiers.
+  perd ces métadonnées. Le HDR10 simple est conservé.
 - VLO modifie ta bibliothèque. Essaie d'abord sur quelques fichiers, et garde une
   sauvegarde de ce que tu ne peux pas retrouver.
 
 ## Installer
 
-La version actuelle est une préversion, la **0.2.0-rc1**.
-
 ### Windows
 
 1. Télécharge `VideoLibraryOptimizer-setup.exe` sur la page de la
-   [version 0.2.0-rc1](https://github.com/CWARPED/VideoLibraryOptimizer/releases/tag/v0.2.0-rc1).
+   [dernière version](https://github.com/CWARPED/VideoLibraryOptimizer/releases/latest).
 2. Lance-le. L'installateur n'est pas signé : si Windows affiche « Windows a
    protégé votre ordinateur », choisis **Informations complémentaires → Exécuter
    quand même**.
@@ -78,7 +75,7 @@ docker run -d --name vlo --restart unless-stopped -p 8077:8077 \
   -v /chemin/vers/work:/work \
   -v /chemin/vers/Films:/media/Films \
   -v /chemin/vers/Series:/media/Series \
-  ghcr.io/cwarped/videolibraryoptimizer:0.2.0-rc1
+  ghcr.io/cwarped/videolibraryoptimizer:latest
 ```
 
 - `/config` : la base de données, à conserver.
@@ -115,6 +112,7 @@ vlo --open-browser
 
 - [Guide d'utilisation](docs/guide.fr.md) : accès depuis le téléphone, démarrage
   automatique, profils, HEVC ou AV1, automatisation, corbeille, dépannage.
+- [Nouveautés par version](CHANGELOG.md) (en anglais)
 - [Contribuer](CONTRIBUTING.md) (en anglais) : lancer depuis les sources, tests,
   architecture.
 - [Signaler un problème](https://github.com/CWARPED/VideoLibraryOptimizer/issues)

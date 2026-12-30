@@ -72,14 +72,14 @@ frontend/              Web UI (vanilla JS, no build step): Scan / Movies / Serie
 
 ## Releases
 
-Push a `vX.Y.Z` tag matching the version in `pyproject.toml`. GitHub Actions
+Set the version in `pyproject.toml` and `backend/vlo/__init__.py`, add its section
+to `CHANGELOG.md`, then push the matching `vX.Y.Z` tag. GitHub Actions
 (`.github/workflows/release.yml`) runs the tests, then publishes the Windows
-installer and portable zip, the Docker image on ghcr.io and the PyPI package. A
-`vX.Y.Z-rcN` tag makes a pre-release: no `latest` image, nothing on PyPI.
+installer and portable zip, with that section as release notes, and the Docker
+image on ghcr.io.
 
-After a release, update the version in both READMEs and in
-`packaging/docker/docker-compose.yml`, and remove the "not in 0.2.0-rc1 yet" notes
-from the READMEs and guides.
+PyPI is off until the repository variable `PUBLISH_PYPI` is `true`. It needs a
+trusted publisher on pypi.org and a `pypi` environment on GitHub first.
 
 To build the Windows packages by hand (PowerShell 7, Inno Setup):
 

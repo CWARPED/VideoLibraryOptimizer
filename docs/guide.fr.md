@@ -2,11 +2,6 @@
 
 [English](guide.md) · [Retour au README](../README.fr.md)
 
-Ce guide suit la branche `main`. Pas encore dans la 0.2.0-rc1 : l'exclusion de
-fichiers, la détection du HDR10+ et des fichiers incomplets, la vue d'ensemble de la
-carte, l'arrêt des encodages à faible gain, et les estimations de gain qui
-s'améliorent avec tes encodages.
-
 - [Accès depuis un téléphone](#accès-depuis-un-téléphone)
 - [Démarrer avec l'ordinateur](#démarrer-avec-lordinateur)
 - [Choisir quoi encoder](#choisir-quoi-encoder)

@@ -43,19 +43,16 @@ browser, on a computer or a phone.
 - Space is only freed **once the trash is emptied** (14 days by default,
   adjustable). A NAS with its own recycle bin may keep the files even longer.
 - Dolby Vision and HDR10+ files are skipped by default, because re-encoding
-  loses that metadata. Plain HDR10 is kept. **0.2.0-rc1 does not detect HDR10+
-  yet**: do not select those files.
+  loses that metadata. Plain HDR10 is kept.
 - VLO modifies your library. Try it on a few files first, and keep a backup of
   anything you cannot replace.
 
 ## Install
 
-The current version is a pre-release, **0.2.0-rc1**.
-
 ### Windows
 
 1. Download `VideoLibraryOptimizer-setup.exe` from the
-   [0.2.0-rc1 release](https://github.com/CWARPED/VideoLibraryOptimizer/releases/tag/v0.2.0-rc1).
+   [latest release](https://github.com/CWARPED/VideoLibraryOptimizer/releases/latest).
 2. Run it. The installer is not signed: if Windows shows "Windows protected your
    PC", choose **More info → Run anyway**.
 
@@ -72,7 +69,7 @@ docker run -d --name vlo --restart unless-stopped -p 8077:8077 \
   -v /path/to/work:/work \
   -v /path/to/Movies:/media/Movies \
   -v /path/to/Series:/media/Series \
-  ghcr.io/cwarped/videolibraryoptimizer:0.2.0-rc1
+  ghcr.io/cwarped/videolibraryoptimizer:latest
 ```
 
 - `/config`: the database, to keep.
@@ -107,6 +104,7 @@ vlo --open-browser
 
 - [User guide](https://github.com/CWARPED/VideoLibraryOptimizer/blob/main/docs/guide.md): phone access, autostart, profiles, HEVC or AV1,
   automation, trash, troubleshooting.
+- [Changelog](https://github.com/CWARPED/VideoLibraryOptimizer/blob/main/CHANGELOG.md)
 - [Contributing](https://github.com/CWARPED/VideoLibraryOptimizer/blob/main/CONTRIBUTING.md): run from source, tests, architecture.
 - [Report a problem](https://github.com/CWARPED/VideoLibraryOptimizer/issues)
 

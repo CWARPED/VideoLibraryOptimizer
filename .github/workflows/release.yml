@@ -3,7 +3,7 @@ name: Release
 # Pousser un tag vX.Y.Z (= version de pyproject.toml) publie tout :
 #   - GitHub Release : zip portable + installateur Windows
 #   - image Docker amd64 + arm64 (ghcr.io, et Docker Hub si les secrets existent)
-#   - paquet PyPI (pipx install videolibraryoptimizer)
+#   - paquet PyPI, si la variable de dépôt PUBLISH_PYPI vaut true
 #
 # Release candidate : tag vX.Y.Z-rcN (pyproject : X.Y.ZrcN). Elle sort en
 # « pre-release » GitHub, image Docker étiquetée X.Y.Z-rcN seulement (ni
@@ -74,10 +74,19 @@ jobs:
         run: |
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ needs.check.outputs.version }}" packaging\windows\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Notes de version (section de CHANGELOG.md)
+        shell: python
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          import os, re
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## {re.escape(os.environ['VERSION'])}\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          open("notes.md", "w", encoding="utf-8").write(m.group(1).strip() if m else "")
       - name: Publier dans la release GitHub
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: notes.md
           prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
           files: |
             dist/VideoLibraryOptimizer-portable.zip
@@ -134,7 +143,8 @@ jobs:
   pypi:
     name: PyPI
     needs: [check, test]
-    if: needs.check.outputs.prerelease != 'true'
+    # Variable du dépôt à créer une fois le « trusted publisher » réglé sur pypi.org.
+    if: needs.check.outputs.prerelease != 'true' && vars.PUBLISH_PYPI == 'true'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

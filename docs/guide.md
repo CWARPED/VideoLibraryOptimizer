@@ -2,10 +2,6 @@
 
 [Français](guide.fr.md) · [Back to the README](../README.md)
 
-This guide follows the `main` branch. Not in 0.2.0-rc1 yet: excluding files, HDR10+
-and incomplete-file detection, the map overview, stopping low-saving encodes, and
-saving estimates that learn from your encodes.
-
 - [Access from a phone](#access-from-a-phone)
 - [Start with the computer](#start-with-the-computer)
 - [Choosing what to encode](#choosing-what-to-encode)

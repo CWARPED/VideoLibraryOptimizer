@@ -1,5 +1,5 @@
 # VideoLibraryOptimizer — image with Python and a full ffmpeg (x265 + SVT-AV1).
-#   docker run -d -p 8077:8077 -v vlo-config:/config -v /chemin/Films:/media/Films ghcr.io/cwarped/videolibraryoptimizer:0.2.0-rc1
+#   docker run -d -p 8077:8077 -v vlo-config:/config -v /chemin/Films:/media/Films ghcr.io/cwarped/videolibraryoptimizer:latest
 FROM python:3.13-slim-trixie
 
 RUN apt-get update \
