@@ -2,7 +2,7 @@
 #   docker compose up -d   puis ouvrir http://<adresse-du-serveur>:8077
 services:
   vlo:
-    image: cwarp/videolibraryoptimizer:latest   # ou ghcr.io/cwarped/videolibraryoptimizer:latest
+    image: ghcr.io/cwarped/videolibraryoptimizer:0.2.0-rc1
     container_name: vlo
     restart: unless-stopped
     ports:
